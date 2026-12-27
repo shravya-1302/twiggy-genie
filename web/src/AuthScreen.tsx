@@ -45,7 +45,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
   const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
   const [diet, setDiet] = useState<Diet>('veg');
-  const [allergens, setAllergens] = useState<string[]>(['peanut']);
+  const [allergens, setAllergens] = useState<string[]>([]);
   const [city, setCity] = useState('');
   const [budget, setBudget] = useState('');
   const [address, setAddress] = useState('');

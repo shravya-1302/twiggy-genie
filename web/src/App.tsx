@@ -604,7 +604,7 @@ export default function App() {
             {profile.allergens.length > 0 && (
               <>
                 <span className="chip-sep">·</span>
-                <span>no {profile.allergens.map(allergenLabel).join(', ')}</span>
+                <span>No {profile.allergens.map((id) => allergenLabel(id).toLowerCase()).join(', ')}</span>
               </>
             )}
           </div>
