@@ -36,7 +36,7 @@ export const MAX_ITEM_QTY = positiveInt('MAX_ITEM_QTY', 50);
 
 /** Used when a request does not include a city, diet or budget. */
 export const DEFAULT_CITY = process.env.DEFAULT_CITY?.trim() || 'Bengaluru';
-export const DEFAULT_DIET = (process.env.DEFAULT_DIET?.trim() || 'veg') as 'veg' | 'jain' | 'eggetarian' | 'nonveg';
+export const DEFAULT_DIET = (process.env.DEFAULT_DIET?.trim() || 'nonveg') as 'veg' | 'jain' | 'eggetarian' | 'nonveg';
 export const DEFAULT_BUDGET = positiveInt('DEFAULT_BUDGET', 500);
 
 /** Delivery fee and tax are 0 in this version (total = subtotal). */

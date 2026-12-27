@@ -44,7 +44,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
-  const [diet, setDiet] = useState<Diet>('veg');
+  const [diet, setDiet] = useState<Diet>('nonveg');
   const [allergens, setAllergens] = useState<string[]>([]);
   const [city, setCity] = useState('');
   const [budget, setBudget] = useState('');
@@ -62,7 +62,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
         const cities: string[] = data.cities ?? [];
         setMeta({ cities, allergens: data.allergens ?? [] });
         setCity((prev) => prev || data.default_city || cities[0] || '');
-        setDiet((prev) => prev || ((data.default_diet as Diet) || 'veg'));
+        setDiet((prev) => prev || ((data.default_diet as Diet) || 'nonveg'));
         setBudget((prev) => prev || String(data.default_budget ?? ''));
       })
       .catch(() => undefined);
