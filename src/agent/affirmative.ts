@@ -1,6 +1,7 @@
 // Accept only a complete confirmation. A matching word inside a refusal, question
 // or edit request must never authorize checkout.
 const APPROVALS = new Set([
+  'हाँ', 'हां', 'हाँ जी', 'हां जी', 'ठीक है', 'ऑर्डर कर दो',
   'yes please', 'yes, please', 'yes confirm', 'yes, confirm', 'please confirm',
   'yes place it', 'yes, place it', 'yes go ahead', 'yes, go ahead', 'please place the order',
   'yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'confirm', 'confirmed',
@@ -10,6 +11,6 @@ const APPROVALS = new Set([
 ]);
 
 export function isAffirmative(text: string): boolean {
-  const reply = text.trim().toLowerCase().replace(/[!.]+$/, '').replace(/\s+/g, ' ').trim();
+  const reply = text.trim().toLowerCase().replace(/[!.।]+$/, '').replace(/\s+/g, ' ').trim();
   return APPROVALS.has(reply);
 }

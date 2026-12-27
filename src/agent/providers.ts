@@ -15,6 +15,14 @@ function groqProvider(apiKey: string): ProviderConfig {
 
 class ProviderUnavailable extends Error {}
 
+// Providers can report overload inside a successful HTTP event stream.
+function streamFailure(error: { code?: number; status?: string; message?: string }, started: boolean): Error {
+  const busy = error.code === 429 || error.code === 503 ||
+    /RESOURCE_EXHAUSTED|UNAVAILABLE|overload|high demand|rate limit|quota/i.test([error.status, error.message].join(' '));
+  if (busy && !started) return new ProviderUnavailable('Provider is busy');
+  return new Error(started ? 'Reply interrupted. Check your cart before retrying.' : 'The provider could not complete this request.');
+}
+
 // Only failures before a response stream starts are eligible for failover.
 async function requestStream(url: string, init: RequestInit, label: string) {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(30000) }).catch(() => {
@@ -211,7 +219,7 @@ async function openaiTurn(
     } catch {
       return;
     }
-    if (parsed.error) throw new Error(parsed.error.message || 'LLM stream error');
+    if (parsed.error) throw streamFailure(parsed.error, !!text || callAcc.size > 0);
     if (parsed.usage) {
       usage = {
         prompt_tokens: Number(parsed.usage.prompt_tokens ?? 0),
@@ -345,7 +353,7 @@ async function geminiTurn(
     } catch {
       return;
     }
-    if (parsed.error) throw new Error(parsed.error.message || 'Gemini stream error');
+    if (parsed.error) throw streamFailure(parsed.error, !!text || toolCalls.length > 0);
     if (parsed.usageMetadata) {
       usage = {
         prompt_tokens: Number(parsed.usageMetadata.promptTokenCount ?? 0),
