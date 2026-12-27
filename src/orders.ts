@@ -78,12 +78,12 @@ function findOwnedOrder(user: User, orderId: string): Order {
   return order;
 }
 
-export function presentOrder(order: Order) {
-  advanceOrder(order);
+export function presentOrder(order: Order, now = Date.now()) {
+  advanceOrder(order, now);
   const idx = STATUS_INDEX.get(order.status) ?? -1;
   let minutes_remaining: number | null = null;
   if (isActiveStatus(order.status)) {
-    const elapsedMin = (Date.now() - Date.parse(order.placed_at)) / 60000;
+    const elapsedMin = (now - Date.parse(order.placed_at)) / 60000;
     minutes_remaining = Math.max(0, Math.ceil(order.eta_minutes - elapsedMin));
   }
   return {
@@ -114,7 +114,7 @@ export function previewOrder(user: User) {
 
   const summary = cartSummary(user);
   const requires_high_value_confirmation = summary.total > HIGH_VALUE_LIMIT;
-  const confirmation = createConfirmation(user.id, cartHash(cart), restaurant.id, summary.total, CONFIRMATION_TTL_MS);
+  const confirmation = createConfirmation(user.id, cartHash(cart, user.address), restaurant.id, summary.total, CONFIRMATION_TTL_MS);
 
   return {
     confirmation_id: confirmation.id,
@@ -153,8 +153,8 @@ export function placeOrder(user: User, confirmationId: string, confirmHighValue 
   if (!cart.items.length || !cart.restaurant_id) {
     throw new ApiError(409, 'CONFIRMATION_STALE', 'Cart is empty. Run preview_order again.');
   }
-  if (cartHash(cart) !== confirmation.cart_hash || cart.restaurant_id !== confirmation.restaurant_id) {
-    throw new ApiError(409, 'CONFIRMATION_STALE', 'Cart changed after the preview. Run preview_order again.');
+  if (cartHash(cart, user.address) !== confirmation.cart_hash || cart.restaurant_id !== confirmation.restaurant_id) {
+    throw new ApiError(409, 'CONFIRMATION_STALE', 'Cart or delivery address changed after the preview. Run preview_order again.');
   }
 
   const restaurant = restaurantById.get(cart.restaurant_id);
@@ -183,6 +183,10 @@ export function placeOrder(user: User, confirmationId: string, confirmHighValue 
   }
 
   const { subtotal, delivery_fee, tax, total } = totalsFor(items.reduce((sum, i) => sum + i.line_total, 0));
+
+  if (total !== confirmation.total) {
+    throw new ApiError(409, 'CONFIRMATION_STALE', 'Total changed after the preview. Run preview_order again.');
+  }
 
   if (total > HIGH_VALUE_LIMIT && !confirmHighValue) {
     // Confirmation id is still valid; the caller must ask the user again for high-value orders.
@@ -229,17 +233,23 @@ export function trackOrder(user: User, orderId: string) {
 
 /** Latest order of the user (optionally only active ones). */
 export function latestOrder(user: User, activeOnly = false) {
+  const now = Date.now();
   const orders = db.orders
-    .filter((o) => o.user_id === user.id && (!activeOnly || isActiveStatus(o.status)))
+    .filter((o) => o.user_id === user.id)
     .sort((a, b) => Date.parse(b.placed_at) - Date.parse(a.placed_at));
-  if (!orders.length) {
+  const latest = orders.find((order) => {
+    if (!activeOnly) return true;
+    if (advanceOrder(order, now)) save();
+    return isActiveStatus(order.status);
+  });
+  if (!latest) {
     throw new ApiError(
       404,
       'ORDER_NOT_FOUND',
       activeOnly ? 'No active order found for this user.' : 'No orders found for this user yet.',
     );
   }
-  return presentOrder(orders[0]);
+  return presentOrder(latest, now);
 }
 
 export function listOrders(user: User) {
