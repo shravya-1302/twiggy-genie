@@ -54,6 +54,7 @@ interface Parsed {
   wantsLessSpicy: boolean;
   wantsMoreSpicy: boolean;
   wantsRemove: boolean;
+  wantsUsual: boolean;
 }
 
 function matchNum(text: string, re: RegExp): number | undefined {
@@ -134,6 +135,8 @@ function parseRequest(text: string, user: User): Parsed {
     wantsLessSpicy: /\b(?:less spicy|milder|less hot)\b/.test(lower),
     wantsMoreSpicy: /\b(?:more spicy|spicier|hotter)\b/.test(lower),
     wantsRemove: /\b(?:remove|delete|drop)\b/.test(lower),
+    wantsUsual:
+      /\b(?:my usual|the usual|usual order|order again|reorder|my regular|my favou?rite|same as (?:last time|before|yesterday)|last order)\b/.test(lower),
   };
 }
 
@@ -171,6 +174,11 @@ function collectTail(tail: AgentMessage[]): ObservedCall[] {
     }
   }
   return out;
+}
+
+/** Items of a usual order that can be added right now (on the menu and safe for the profile). */
+function safeUsualItems(usual: any): any[] {
+  return (usual?.items ?? []).filter((i: any) => i.available && !i.issue);
 }
 
 function pickTarget(items: any[], words: string[]): any | undefined {
@@ -261,6 +269,10 @@ export function mockTurn(opts: {
         });
       }
       return answer("There is nothing waiting for confirmation right now. Tell me what you'd like to order and I'll find something safe for you.");
+    }
+
+    if (parsed.wantsUsual) {
+      return call('get_order_history', parsed.restaurantQuery ? { restaurant: parsed.restaurantQuery } : {});
     }
 
     if (parsed.conflicts.length) {
@@ -369,8 +381,35 @@ export function mockTurn(opts: {
       return call('add_to_cart', { dish_id: pick.id, qty: parsed.qty ?? 1 });
     }
 
-    case 'add_to_cart':
+    case 'get_order_history': {
+      if (!last.data?.has_history) {
+        return answer("You haven't placed an order yet, so I don't have a usual for you. What would you like to order?");
+      }
+      const usual = last.data?.usual;
+      if (!usual) {
+        return answer(
+          parsed.restaurantQuery
+            ? `I couldn't find a past order from ${parsed.restaurantQuery}. What would you like to order?`
+            : "I couldn't find a completed past order to use as your usual. What would you like to order?",
+        );
+      }
+      const safe = safeUsualItems(usual);
+      if (!safe.length) {
+        const blocked = (usual.items ?? [])
+          .map((i: any) => `${i.name}${i.issue ? ` (${i.issue})` : ''}`)
+          .join(', ');
+        return answer(`Your usual from ${usual.restaurant.name} is not available right now: ${blocked}. Would you like me to find something else?`);
+      }
+      const next = safe.find((i: any) => !triedDishIds.has(i.dish_id)) ?? safe[0];
+      return call('add_to_cart', { dish_id: next.dish_id, qty: next.qty });
+    }
+
+    case 'add_to_cart': {
+      const usual = calls.find((c) => c.name === 'get_order_history' && c.ok)?.data?.usual;
+      const remaining = safeUsualItems(usual).find((i: any) => !triedDishIds.has(i.dish_id));
+      if (remaining) return call('add_to_cart', { dish_id: remaining.dish_id, qty: remaining.qty });
       return call('preview_order');
+    }
 
     case 'update_cart_item':
       return call('preview_order');
@@ -413,8 +452,12 @@ export function mockTurn(opts: {
       return answer(summarizeCart(cart));
     }
 
-    case 'preview_order':
-      return answer(previewText(last.data));
+    case 'preview_order': {
+      const usual = calls.find((c) => c.name === 'get_order_history' && c.ok)?.data?.usual;
+      const prefix =
+        usual && last.data?.restaurant?.id === usual.restaurant.id ? `This is your usual from ${usual.restaurant.name}.\n` : '';
+      return answer(prefix + previewText(last.data));
+    }
 
     case 'place_order':
       return answer(orderText(last.data));

@@ -52,6 +52,7 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
 | `src/catalog.ts` | Restaurant, dish and menu search with filters, ETA, semantic fallback and vector index. |
 | `src/cart.ts` | One cart per user, one restaurant per cart, qty limits, totals, cart hash. |
 | `src/orders.ts` | `previewOrder`, `placeOrder`, `trackOrder`, `cancelOrder`, lifecycle simulator. |
+| `src/preferences.ts` | Preference memory (G2): past orders and the usual order from the user's own orders, re-checked against the current diet/allergens. |
 | `src/app.ts` | All REST routes, `/api/chat` SSE endpoint, static `/genie/`, error handler. |
 | `src/mcp.ts` | MCP server: Zod input and output schemas for every tool, one server per request bound to the token user. |
 | `src/vector.ts` | In-memory TF-IDF vector index (word + character trigrams, cosine) and fuzzy word matching (Damerau-Levenshtein). |
@@ -62,8 +63,8 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
 | `src/agent/types.ts` | Agent message, tool call, pending confirmation, token usage and turn option types. |
 | `web/src/*` | React UI: sign in / sign up, chat, tool trace, live cart, order tracker. |
 | `scripts/smoke.ts` | 13 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
-| `scripts/mcp-smoke.ts` | 7 checks through the real MCP client against `/mcp` (own DB: `smoke-mcp-db.json`). |
-| `scripts/chat-smoke.ts` | 10 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
+| `scripts/mcp-smoke.ts` | 8 checks through the real MCP client against `/mcp` (own DB: `smoke-mcp-db.json`). |
+| `scripts/chat-smoke.ts` | 11 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
 | `scripts/eval.ts` | Runs dataset intents end to end and reports metrics (own DB: `eval-db.json`). |
 
 ## Data model
@@ -153,6 +154,7 @@ The dataset's 9 closed restaurants and 8 restaurants with injected descriptions 
 - **Conversations.** Stored in memory (max 200), keyed by `conversation_id`, owned by one user. History keeps user, assistant and tool messages.
 - **SSE events:** `meta`, `token`, `tool_start`, `tool_end`, `cart`, `order`, `error`, `done`.
 - **Ask vs act.** The prompt asks one clarifying question for vague requests ("something nice") and acts on clear order requests (search → add → preview in the same turn). For missing dishes or categories in the user's city, it names the gap and previews the closest safe substitute. It never substitutes for a diet or allergen conflict.
+- **Preference memory (G2).** `get_order_history` derives the usual order from the user's own past orders (never another user's). The usual is the most ordered basket at the restaurant with the most past orders, with ties going to the most recent order; cancelled orders are listed in the history but never form a usual. Each saved item is looked up again in the dataset and checked against the current diet and allergens, so a profile change marks the item with `issue` and sets `can_reorder` to false. Genie only adds items without an issue, previews them and waits for "yes" like any other order.
 - **Language.** Replies in English by default; Hindi or Hinglish when the user writes in Hindi or Hinglish (Roman script or Devanagari).
 - **City.** Searches default to the signed-in user's city. Place words in dish names ("Hyderabadi", "Chettinad") are not city filters.
 - **Providers.** Gemini first, then Groq, OpenRouter, OpenAI-compatible, then the rule-based mock. `GENIE_PROVIDER` forces one. The header shows the active provider and model.

@@ -84,6 +84,7 @@ const expectedTools = [
   'place_order',
   'track_order',
   'cancel_order',
+  'get_order_history',
 ];
 
 async function main() {
@@ -282,6 +283,60 @@ async function main() {
       });
       assert.ok(!placed.isError, JSON.stringify(placed));
       assert.ok(payload(placed).total > 2000);
+    } finally {
+      await s.close();
+    }
+  });
+
+  await test('preference memory: get_order_history returns the usual order and respects profile changes', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Bengaluru' });
+    const s = await connect(token);
+    try {
+      const empty = payload(await callTool(s, 'get_order_history'));
+      assert.equal(empty.has_history, false);
+      assert.equal(empty.usual, null);
+
+      // Place one order: 2 x Mysore Masala Dosa (D0001, veg, not Jain-friendly) from Chaat Hub 1.
+      const dish = dishes.find((d) => d.id === 'D0001')!;
+      assert.ok(dish && !dish.jain_friendly);
+      const added = await callTool(s, 'add_to_cart', { dish_id: dish.id, qty: 2 });
+      assert.ok(!added.isError);
+      const p = payload(await callTool(s, 'preview_order'));
+      const placed = await callTool(s, 'place_order', { confirmation_id: p.confirmation_id });
+      assert.ok(!placed.isError, JSON.stringify(placed));
+
+      const history = payload(await callTool(s, 'get_order_history', { restaurant: 'Chaat Hub' }));
+      assert.equal(history.has_history, true);
+      assert.ok(history.usual, 'usual order missing');
+      assert.equal(history.usual.restaurant.id, 'R001');
+      assert.equal(history.usual.items[0].dish_id, dish.id);
+      assert.equal(history.usual.items[0].qty, 2);
+      assert.equal(history.usual.times_ordered, 1);
+      assert.equal(history.usual.can_reorder, true);
+      assert.equal(history.favorite_restaurants[0].id, 'R001');
+      assert.equal(history.orders.length, 1);
+
+      // Another user sees no history and no usual order.
+      const other = await connect(await evalToken({ diet: 'veg', allergens: [], city: 'Bengaluru' }));
+      try {
+        const otherHistory = payload(await callTool(other, 'get_order_history'));
+        assert.equal(otherHistory.has_history, false);
+        assert.equal(otherHistory.usual, null);
+      } finally {
+        await other.close();
+      }
+
+      // After switching to a Jain diet, the saved usual is flagged as not reorderable.
+      const patched = await fetch(`${base}/api/me`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ diet: 'jain' }),
+      });
+      assert.equal(patched.status, 200);
+      const after = payload(await callTool(s, 'get_order_history'));
+      assert.equal(after.usual.can_reorder, false);
+      assert.match(after.usual.items[0].issue, /Jain/i);
+      assert.match(after.usual.blocked_reason, /conflict/i);
     } finally {
       await s.close();
     }

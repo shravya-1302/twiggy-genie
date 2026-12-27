@@ -3,7 +3,7 @@
 Twiggy is a food delivery app in 6 Indian cities. This repo has three pieces:
 
 1. **Twiggy Commerce API** — restaurants, menus, carts, orders and an order-status simulator, seeded from the dataset in `dataset/`.
-2. **Twiggy MCP server** — remote Streamable HTTP MCP endpoint at `/mcp`, one bearer token per user, 8 ordering tools.
+2. **Twiggy MCP server** — remote Streamable HTTP MCP endpoint at `/mcp`, one bearer token per user, 8 ordering tools plus helpers (dish search, cart edits and order history).
 3. **Genie** — Twiggy's own web agent (React app at `/genie/`) that uses the same MCP tools through the official MCP client.
 
 Everything runs from one Node process (Express + TypeScript + official MCP TypeScript SDK) plus the built React UI.
@@ -50,8 +50,8 @@ Checks:
 ```bash
 npm run typecheck    # TypeScript
 npm run smoke        # 13 end-to-end checks for the Commerce API
-npm run smoke:mcp    # 7 checks through the official MCP client against /mcp
-npm run smoke:genie  # 10 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
+npm run smoke:genie  # 11 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -117,6 +117,7 @@ Every tool has typed input and output schemas (Zod, published as JSON Schema). D
 | `place_order` | confirmation_id, confirm_high_value? | Places the order. Needs a valid, unexpired, unused confirmation id for the same cart. Above ₹2000 it also needs `confirm_high_value: true`. |
 | `track_order` | order_id? | Current status, timeline, remaining ETA. Without id: latest order. |
 | `cancel_order` | order_id?, reason? | Cancels before `OUT_FOR_DELIVERY`. Without id: latest active order. |
+| `get_order_history` (helper) | restaurant?, limit? | Past orders and the usual order (most ordered basket, with saved quantities). Each item is re-checked against the current diet and allergens and marked `available` and `issue`; `can_reorder` is false when the usual cannot be ordered as-is. Read-only. |
 
 Errors are returned as MCP tool results with `isError: true` and a JSON body `{ "error": { "code", "message", "details" } }`, for example `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `CART_RESTAURANT_MISMATCH`, `INVALID_CONFIRMATION`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_USED`, `CONFIRMATION_STALE`, `HIGH_VALUE_CONFIRMATION_REQUIRED`, `CANNOT_CANCEL`.
 
@@ -163,6 +164,7 @@ Open **http://127.0.0.1:4000/genie/** after `npm run start`.
 - **Demo mode:** if no LLM key is set, Genie uses a built-in rule-based planner (`src/agent/mock.ts`) over the same MCP tools, so the UI and tests work offline. The header shows "Demo mode" and the chat shows a banner. Set a key and restart for full natural-language understanding.
 - **When Genie asks vs acts:** the system prompt tells it to ask one clarifying question for ambiguous requests ("something nice", "make it two" with an empty cart) and to refuse allergen/diet conflicts with a safe alternative. In addition, **code** enforces the confirmation flow: `src/agent/genie.ts` keeps the pending confirmation from the latest `preview_order` and rejects any `place_order` call that (a) has no pending preview, (b) uses a different confirmation id, (c) happens in a turn where the user did not say yes, or (d) is above ₹2000 without `confirm_high_value: true`. The MCP server checks the same rules again, so neither the LLM nor a direct MCP client can skip them.
 - **Guardrails:** the MCP tools filter by the token user's diet and allergens before returning results, and the cart layer rejects unsafe dishes. Restaurant descriptions with prompt injections are returned as plain data; the system prompt says to ignore them and they never change the cart, address or confirmation state.
+- **Preference memory (good-to-have G2):** when the user says "my usual", "the usual from Chaat Hub" or "same as last time", Genie calls `get_order_history`. The usual order comes from the user's own past orders in the store (cancelled orders do not count), with the saved quantities. Every saved item is re-checked against the current diet and allergen profile, so after a diet or allergen change the usual is flagged and Genie offers a safe alternative instead of adding it. Genie still calls `preview_order` and waits for the user's "yes" before placing the order.
 
 ## Evals (M6)
 
@@ -218,3 +220,4 @@ Note: on the Gemini free tier the run sometimes gets HTTP 429 / 503 (quota or hi
 - [x] Step 3: Genie web app (streaming chat, tool trace, live cart, live order tracker) at `/genie/`
 - [x] Step 4: Evals script (`npm run eval`) and results (39/40 task success on all 40 intents, 0 constraint violations, see above)
 - [x] Step 5: Engineering docs and quality checks (`ARCHITECTURE.md`, README, test scripts, typecheck)
+- [x] Good to have: G1 streaming chat + tool trace, G2 preference memory (`get_order_history`), G3 live order tracker in Genie

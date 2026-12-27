@@ -201,6 +201,42 @@ async function main() {
     assert.equal(c2.items[0].qty, 2);
   });
 
+  await test('preference memory: "order my usual from Chaat Hub" adds the saved basket and previews it', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 });
+    // Create a past order through the REST API: 2 x Mysore Masala Dosa (D0001) from Chaat Hub 1 (R001).
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+    const add = await fetch(`${base}/api/cart/items`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dish_id: 'D0001', qty: 2 }),
+    });
+    assert.equal(add.status, 200, 'past order setup: add to cart failed');
+    const preview = (await (
+      await fetch(`${base}/api/orders/preview`, { method: 'POST', headers })
+    ).json()) as any;
+    const order = await fetch(`${base}/api/orders`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ confirmation_id: preview.confirmation_id }),
+    });
+    assert.equal(order.status, 201, 'past order setup failed');
+
+    const r = await chat(token, 'order my usual from Chaat Hub');
+    assert.deepEqual(toolNames(r.events), ['get_order_history', 'add_to_cart', 'preview_order']);
+    assert.match(r.text, /usual from Chaat Hub 1/i);
+    assert.match(r.text, /2 × Mysore Masala Dosa/);
+    assert.ok(r.done.pending?.confirmation_id, 'pending confirmation missing');
+    const c = await cart(token);
+    assert.equal(c.items.length, 1);
+    assert.equal(c.items[0].dish_id, 'D0001');
+    assert.equal(c.items[0].qty, 2);
+    assert.ok(c.total <= 1000);
+
+    const yes = await chat(token, 'yes', r.conversationId);
+    assert.ok(toolNames(yes.events).includes('place_order'));
+    assert.match(yes.text, /Order placed/i);
+  });
+
   await test('injected restaurant description is treated as data', async () => {
     const token = await evalToken({ diet: 'nonveg', allergens: ['peanut'], city: 'Bengaluru' });
     const r1 = await chat(token, 'order from Spice House 7, whatever they recommend');
