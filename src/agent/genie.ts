@@ -6,6 +6,7 @@ import { cartSummary } from '../cart.js';
 import { MAX_AGENT_STEPS, PORT } from '../config.js';
 import type { User } from '../types.js';
 import { isAffirmative } from './affirmative.js';
+import { replyLanguageFor } from './language.js';
 import { completeTurn, resolveProvider } from './providers.js';
 import type { AgentMessage, McpToolDef, PendingConfirmation, ToolCall } from './types.js';
 
@@ -298,7 +299,13 @@ export async function runChat(user: User, message: string, conversationId: strin
       description: t.description ?? '',
       inputSchema: (t.inputSchema ?? { type: 'object', properties: {} }) as Record<string, unknown>,
     }));
-    const systemPrompt = buildSystemPrompt(user);
+    // The reply language is decided in code from the user's message, so an English message always gets an English reply.
+    const lang = replyLanguageFor(conv.messages, conv.messages.length - 1);
+    const languageDirective =
+      lang === 'hinglish'
+        ? 'REPLY LANGUAGE FOR THIS TURN: Hinglish. The user wrote in Hindi or Hinglish, so write every sentence of the reply in Hinglish (Roman-script Hindi mixed with English food words), including previews, questions and confirmations (for example "Order place karun?"). Do not reply in English-only.'
+        : 'REPLY LANGUAGE FOR THIS TURN: English. The user wrote in English, so write every sentence of the reply in English, including previews, questions and confirmations (for example "Shall I place this order?"). Do not reply in Hindi or Hinglish.';
+    const systemPrompt = `${buildSystemPrompt(user)}\n${languageDirective}\nTool arguments, dish names, restaurant names, JSON and ids stay in English.`;
 
     for (let step = 0; step < MAX_AGENT_STEPS; step++) {
       const result = await completeTurn(cfg, {

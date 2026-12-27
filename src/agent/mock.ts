@@ -6,7 +6,7 @@
 import type { AgentMessage, PendingConfirmation, ProviderTurnResult, ToolCall } from './types.js';
 import type { User } from '../types.js';
 import { isAffirmative } from './affirmative.js';
-import { isHinglish, type ReplyLanguage } from './language.js';
+import { replyLanguageFor, type ReplyLanguage } from './language.js';
 
 const FOOD_WORDS = [
   'paneer', 'chicken', 'biryani', 'dosa', 'idli', 'curry', 'fried rice', 'noodles', 'thali', 'roll',
@@ -261,19 +261,6 @@ function orderText(d: any, cancelled = false, lang: ReplyLanguage = 'en'): strin
     return `Order place ho gaya! ${d.id} ${d.restaurant_name} se: ${items}. Total ₹${d.total} · ETA lagbhag ${d.eta_minutes} min. Kabhi bhi track kar sakte hain — main status batata rahunga.`;
   }
   return `Order placed! ${d.id} from ${d.restaurant_name}: ${items}. Total ₹${d.total} · ETA about ${d.eta_minutes} min. Track it any time — I will update you as it moves.`;
-}
-
-/** Reply language: Hinglish when the user writes Hinglish; short replies like "haan"/"yes" keep the previous user language. */
-function replyLanguageFor(messages: AgentMessage[], lastUserIdx: number): ReplyLanguage {
-  const current = messages[lastUserIdx];
-  if (current?.role !== 'user') return 'en';
-  if (isHinglish(current.content)) return 'hinglish';
-  if (current.content.trim().split(/\s+/).length <= 4) {
-    for (let i = lastUserIdx - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') return isHinglish(messages[i].content) ? 'hinglish' : 'en';
-    }
-  }
-  return 'en';
 }
 
 export function mockTurn(opts: {

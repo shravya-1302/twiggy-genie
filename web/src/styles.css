@@ -402,6 +402,17 @@ code {
   color: #8f2c2c;
 }
 
+.md-heading {
+  font-weight: 800;
+  color: var(--forest);
+}
+
+.md-bullet {
+  color: var(--saffron);
+  font-weight: 800;
+  margin-right: 6px;
+}
+
 .assistant-bubble.typing {
   display: inline-flex;
   gap: 5px;

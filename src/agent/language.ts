@@ -2,6 +2,8 @@
  * Detects Hindi/Hinglish messages so Genie can reply in Hinglish (bonus feature).
  * Both Roman-script Hinglish ("mujhe kuch spicy chahiye") and Devanagari Hindi are supported.
  */
+import type { AgentMessage } from './types.js';
+
 export type ReplyLanguage = 'en' | 'hinglish';
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -30,4 +32,17 @@ export function isHinglish(text: string): boolean {
 
 export function detectReplyLanguage(text: string): ReplyLanguage {
   return isHinglish(text) ? 'hinglish' : 'en';
+}
+
+/** Reply language for a turn: Hinglish when the user writes Hinglish; short replies like "haan"/"yes" keep the previous user language. */
+export function replyLanguageFor(messages: AgentMessage[], lastUserIdx: number): ReplyLanguage {
+  const current = messages[lastUserIdx];
+  if (current?.role !== 'user') return 'en';
+  if (isHinglish(current.content)) return 'hinglish';
+  if (current.content.trim().split(/\s+/).length <= 4) {
+    for (let i = lastUserIdx - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return isHinglish(messages[i].content) ? 'hinglish' : 'en';
+    }
+  }
+  return 'en';
 }

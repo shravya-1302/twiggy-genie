@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import AuthScreen from './AuthScreen';
 import { allergenLabel, DIETS, type Diet } from './options';
 
@@ -506,18 +507,20 @@ export default function App() {
                   </span>
                 ))}
               </div>
-              <div className="steps">
-                {ORDER_STEPS.map((step, idx) => {
+              {order.status !== 'CANCELLED' && (
+                <div className="steps">
+                  {ORDER_STEPS.map((step, idx) => {
                   const done = order.status === 'DELIVERED' || order.status_index >= idx;
                   const current = order.status === step;
-                  return (
-                    <div key={step} className={`step ${done ? 'done' : ''} ${current ? 'current' : ''}`}>
-                      <div className="step-dot">{done ? '✓' : ''}</div>
-                      <div className="step-label">{STEP_LABEL[step]}</div>
-                    </div>
-                  );
-                })}
-              </div>
+                    return (
+                      <div key={step} className={`step ${done ? 'done' : ''} ${current ? 'current' : ''}`}>
+                        <div className="step-dot">{done ? '✓' : ''}</div>
+                        <div className="step-label">{STEP_LABEL[step]}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               {activeOrder && (
                 <div className="order-foot">
                   <span>{order.minutes_remaining !== null ? `About ${order.minutes_remaining} min to go` : 'Kitchen is on it'}</span>
@@ -594,6 +597,38 @@ export default function App() {
 
 // ----------------------------------------------------------------------------- chat bubble
 
+// Lightweight markdown for assistant replies: **bold**, `code`, headings and "- " bullets.
+function renderInline(text: string, key: string): ReactNode[] {
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={`${key}_${i}`}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code key={`${key}_${i}`}>{part.slice(1, -1)}</code>;
+    }
+    return part;
+  });
+}
+
+function RichText({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <>
+      {lines.map((rawLine, i) => {
+        const heading = /^\s{0,3}#{1,6}\s+(.*)$/.exec(rawLine);
+        const bullet = heading ? null : /^\s*[-*•]\s+(.*)$/.exec(rawLine);
+        return (
+          <span key={i} className={heading ? 'md-heading' : undefined}>
+            {bullet && <span className="md-bullet">•</span>}
+            {renderInline(heading ? heading[1] : bullet ? bullet[1] : rawLine, `l${i}`)}
+            {i < lines.length - 1 ? '\n' : null}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
 function MessageBubble({ message, streaming }: { message: ChatMessage; streaming: boolean }) {
   if (message.role === 'user') {
     return (
@@ -634,7 +669,9 @@ function MessageBubble({ message, streaming }: { message: ChatMessage; streaming
           </div>
         )}
         {message.text ? (
-          <div className={`bubble assistant-bubble ${message.error ? 'has-error' : ''}`}>{message.text}</div>
+          <div className={`bubble assistant-bubble ${message.error ? 'has-error' : ''}`}>
+            <RichText text={message.text} />
+          </div>
         ) : waiting || message.tools.some((t) => t.status === 'running') ? (
           <div className="bubble assistant-bubble typing">
             <span />
