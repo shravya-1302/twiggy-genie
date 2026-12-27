@@ -1143,7 +1143,7 @@ code {
   max-width: 680px;
   background: var(--cream);
   border-radius: 28px;
-  padding: 30px 32px 26px;
+  padding: 24px 28px 20px;
   box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 0.55);
   animation: rise 0.4s ease both;
 }
@@ -1172,13 +1172,13 @@ code {
 .onboard-form {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
 }
 
@@ -1214,6 +1214,8 @@ code {
   font-weight: 600;
   color: var(--ink);
   outline: none;
+  width: 100%;
+  min-height: 44px;
 }
 
 .field select:focus,
@@ -1225,7 +1227,7 @@ code {
 .diet-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 9px;
+  gap: 6px;
 }
 
 .diet-option {
@@ -1470,6 +1472,7 @@ code {
   color: var(--ink);
   outline: none;
   width: 100%;
+  min-height: 44px;
 }
 
 .field input[type='text']:focus,
