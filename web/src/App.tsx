@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import AuthScreen from './AuthScreen';
 import { allergenLabel, DIETS, type Diet } from './options';
@@ -97,6 +97,45 @@ const SUGGESTIONS = [
 const TOKEN_KEY = 'twiggy_genie_token';
 
 const emptyCart: Cart = { restaurant: null, items: [], item_count: 0, subtotal: 0, total: 0, eta_minutes: 0 };
+const VOICE_KEY = 'twiggy_genie_voice';
+
+// ----------------------------------------------------------------------------- voice (Web Speech API)
+
+// Minimal typing for browser speech recognition (Chrome, Edge, Safari).
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((event: any) => void) | null;
+  onerror: ((event: any) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognition(): SpeechRecognitionCtor | null {
+  const w = window as unknown as { SpeechRecognition?: SpeechRecognitionCtor; webkitSpeechRecognition?: SpeechRecognitionCtor };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+/** Plain text for text-to-speech: drop markdown symbols, emoji and read ₹ as "rupees". */
+function speakableText(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/₹\s*/g, ' rupees ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+    .replace(/[✦✧]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function uid(prefix = 'm') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -125,8 +164,24 @@ export default function App() {
   const [cart, setCart] = useState<Cart>(emptyCart);
   const [order, setOrder] = useState<Order | null>(null);
 
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [speakOn, setSpeakOn] = useState(() => localStorage.getItem(VOICE_KEY) !== 'off');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const voiceSupported = useMemo(() => !!getSpeechRecognition(), []);
+
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const recognitionCancelledRef = useRef(false);
+  const sendRef = useRef<(text: string) => void>(() => {});
+  const speakOnRef = useRef(speakOn);
+  const speakTokenRef = useRef(0);
+
+  // Read from speech callbacks, so keep the latest value in a ref.
+  useEffect(() => {
+    speakOnRef.current = speakOn;
+  }, [speakOn]);
 
   const authHeaders = useCallback(
     (extra: Record<string, string> = {}) => ({
@@ -198,7 +253,17 @@ export default function App() {
     return () => clearInterval(timer);
   }, [token, order?.id, order?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Stop voice while changing chat or profile.
+  function stopVoice() {
+    recognitionCancelledRef.current = true;
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+    setListening(false);
+    stopSpeaking();
+  }
+
   async function changeProfile() {
+    stopVoice();
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setProfile(null);
@@ -211,6 +276,7 @@ export default function App() {
 
   function newChat() {
     if (streaming) return;
+    stopVoice();
     setMessages([]);
     setConversationId(null);
     setOrder(null);
@@ -220,11 +286,142 @@ export default function App() {
     setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
   }
 
+  const stopSpeaking = useCallback(() => {
+    speakTokenRef.current += 1;
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    setSpeaking(false);
+  }, []);
+
+  // Read a finished Genie reply aloud. Uses the browser voice; no server or key needed.
+  const speakReply = useCallback((markdown: string) => {
+    if (!speakOnRef.current || !markdown.trim() || !('speechSynthesis' in window)) return;
+    const text = speakableText(markdown);
+    if (!text) return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const token = ++speakTokenRef.current;
+    const utter = new SpeechSynthesisUtterance(text);
+    const hindi = /[\u0900-\u097F]/.test(text);
+    utter.lang = hindi ? 'hi-IN' : 'en-IN';
+    utter.rate = 1.02;
+    const voices = synth.getVoices();
+    const voice =
+      voices.find((v) => v.lang.toLowerCase() === utter.lang.toLowerCase()) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith(hindi ? 'hi' : 'en'));
+    if (voice) utter.voice = voice;
+    // Fallback: free the button if the browser never fires "end" (some engines do this).
+    const fallback = window.setTimeout(() => {
+      if (speakTokenRef.current === token) setSpeaking(false);
+    }, Math.min(180000, 1200 + text.length * 80));
+    const finish = () => {
+      if (speakTokenRef.current !== token) return;
+      window.clearTimeout(fallback);
+      setSpeaking(false);
+    };
+    utter.onstart = () => {
+      if (speakTokenRef.current === token) setSpeaking(true);
+    };
+    utter.onend = finish;
+    utter.onerror = finish;
+    setSpeaking(true);
+    synth.speak(utter);
+  }, []);
+
+  function toggleSpeak() {
+    if (speaking) {
+      stopSpeaking();
+      return;
+    }
+    setSpeakOn((prev) => {
+      const next = !prev;
+      localStorage.setItem(VOICE_KEY, next ? 'on' : 'off');
+      if (!next) stopSpeaking();
+      return next;
+    });
+  }
+
+  function startListening() {
+    const Ctor = getSpeechRecognition();
+    if (!Ctor || streaming || listening) return;
+    setVoiceError(null);
+    stopSpeaking();
+    recognitionCancelledRef.current = false;
+    const rec = new Ctor();
+    recognitionRef.current = rec;
+    rec.lang = 'en-IN';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    let finalText = '';
+    let interimText = '';
+    let hadError = false;
+    rec.onresult = (event: any) => {
+      finalText = '';
+      interimText = '';
+      for (let i = 0; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const text = result[0]?.transcript ?? '';
+        if (result.isFinal) finalText += text;
+        else interimText += text;
+      }
+      setInput((finalText || interimText).trimStart());
+    };
+    rec.onerror = (event: any) => {
+      const code = String(event?.error ?? '');
+      if (recognitionCancelledRef.current || code === 'aborted') return;
+      hadError = true;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setVoiceError('Microphone access is blocked. Allow the microphone for this site in the browser, then tap the mic again.');
+      } else if (code === 'no-speech') {
+        setVoiceError('I did not hear anything. Tap the mic and speak your order.');
+      } else {
+        setVoiceError(`Voice input stopped (${code || 'error'}). Tap the mic and try again.`);
+      }
+    };
+    rec.onend = () => {
+      setListening(false);
+      if (recognitionRef.current === rec) recognitionRef.current = null;
+      if (recognitionCancelledRef.current) {
+        recognitionCancelledRef.current = false;
+        setInput('');
+        return;
+      }
+      const text = finalText.trim();
+      if (text) {
+        setInput('');
+        sendRef.current(text);
+      } else if (!hadError && !interimText.trim()) {
+        // No speech and no error (for example, the browser stopped at once): tell the user.
+        setInput('');
+        setVoiceError('I did not hear anything. Tap the mic and speak your order.');
+      }
+      // Otherwise keep what is in the box so the user can edit it or type.
+    };
+    rec.start();
+    setListening(true);
+  }
+
+  function toggleListening() {
+    if (listening) {
+      recognitionCancelledRef.current = true;
+      recognitionRef.current?.stop();
+    } else {
+      startListening();
+    }
+  }
+
   const sendMessage = useCallback(
     async (raw: string) => {
       const text = raw.trim();
       if (!text || streaming || !token) return;
+      // A typed or clicked message cancels voice input that is still open.
+      if (recognitionRef.current) {
+        recognitionCancelledRef.current = true;
+        recognitionRef.current.abort();
+      }
+      stopSpeaking();
       setInput('');
+      let replyText = '';
       const userId = uid('u');
       const assistantId = uid('a');
       setMessages((prev): ChatMessage[] => [
@@ -256,6 +453,7 @@ export default function App() {
               if (data.conversation_id) setConversationId(data.conversation_id);
               break;
             case 'token':
+              replyText += String(data.text ?? '');
               patchAssistant(assistantId, (m) => ({ ...m, text: m.text + String(data.text ?? '') }));
               break;
             case 'tool_start':
@@ -328,6 +526,7 @@ export default function App() {
           }
         }
         if (buffer.trim()) handleChunk(buffer);
+        speakReply(replyText);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Network error. Is the server running?';
         patchAssistant(assistantId, (m) => ({ ...m, text: m.text || `I could not reach the kitchen. ${msg}`, error: msg }));
@@ -336,8 +535,12 @@ export default function App() {
         inputRef.current?.focus();
       }
     },
-    [streaming, token, conversationId, authHeaders],
+    [streaming, token, conversationId, authHeaders, stopSpeaking, speakReply],
   );
+
+  useEffect(() => {
+    sendRef.current = (text: string) => void sendMessage(text);
+  }, [sendMessage]);
 
   async function cancelOrder() {
     if (!token || !order) return;
@@ -447,6 +650,7 @@ export default function App() {
                   <span>🛡️ Allergen &amp; diet checks in code</span>
                   <span>🧾 Preview before you pay</span>
                   <span>🛵 Live order tracking</span>
+                  {voiceSupported && <span>🎙️ Speak your order, hear the reply</span>}
                 </div>
               </div>
             ) : (
@@ -464,24 +668,57 @@ export default function App() {
               sendMessage(input);
             }}
           >
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  sendMessage(input);
+            {(listening || voiceError) && (
+              <div className={`voice-status ${listening ? 'listening' : 'error'}`} role="status">
+                <span className="voice-dot" />
+                {listening ? 'Listening… pause to send. Tap ■ to cancel.' : voiceError}
+              </div>
+            )}
+            <div className="composer-row">
+              <textarea
+                ref={inputRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage(input);
+                  }
+                }}
+                rows={1}
+                placeholder={
+                  voiceSupported
+                    ? 'Type or tap the mic… (e.g. spicy veg dinner under ₹300, no peanuts)'
+                    : 'Say what you feel like eating… (e.g. spicy veg dinner under ₹300, no peanuts)'
                 }
-              }}
-              rows={1}
-              placeholder="Say what you feel like eating… (e.g. spicy veg dinner under ₹300, no peanuts)"
-              disabled={streaming}
-              aria-label="Message Genie"
-            />
-            <button type="submit" className="send-btn" disabled={streaming || !input.trim()} aria-label="Send message">
-              {streaming ? <span className="mini-spinner" /> : '➤'}
-            </button>
+                disabled={streaming}
+                aria-label="Message Genie"
+              />
+              {voiceSupported && (
+                <button
+                  type="button"
+                  className={`voice-btn mic-btn ${listening ? 'listening' : ''}`}
+                  onClick={toggleListening}
+                  disabled={streaming}
+                  aria-label={listening ? 'Cancel voice input' : 'Speak your order'}
+                  title={listening ? 'Cancel voice input' : 'Speak your order'}
+                >
+                  {listening ? '■' : '🎙️'}
+                </button>
+              )}
+              <button
+                type="button"
+                className={`voice-btn speak-btn ${speaking ? 'speaking' : ''} ${speakOn ? 'on' : 'off'}`}
+                onClick={toggleSpeak}
+                aria-label={speaking ? 'Stop reading the reply' : speakOn ? 'Turn voice replies off' : 'Turn voice replies on'}
+                title={speaking ? 'Stop reading the reply' : speakOn ? 'Voice replies: on' : 'Voice replies: off'}
+              >
+                {speaking ? '🔊' : speakOn ? '🔈' : '🔇'}
+              </button>
+              <button type="submit" className="send-btn" disabled={streaming || !input.trim()} aria-label="Send message">
+                {streaming ? <span className="mini-spinner" /> : '➤'}
+              </button>
+            </div>
           </form>
         </section>
 
