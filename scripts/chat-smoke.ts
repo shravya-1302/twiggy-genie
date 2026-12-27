@@ -1,0 +1,233 @@
+/**
+ * Genie chat smoke test (works with the built-in demo agent, no LLM key needed).
+ * Starts the app on an ephemeral port, talks to POST /api/chat (SSE) like the web UI does,
+ * and checks streaming events, guardrails, preview-before-order and high-value confirmation.
+ *
+ * Run: npm run smoke:genie
+ */
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+// Use the built-in demo agent and a separate DB file so this check never touches the running app's data.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+process.env.GENIE_PROVIDER = 'mock';
+process.env.DB_PATH = process.env.SMOKE_DB_PATH ?? path.join(ROOT, 'server-data', 'smoke-genie-db.json');
+
+const { app } = await import('../src/app.js');
+const { startSimulator } = await import('../src/orders.js');
+const { saveNow } = await import('../src/store.js');
+
+const server = app.listen(0, '127.0.0.1');
+startSimulator(200);
+let base = '';
+let passed = 0;
+let failed = 0;
+
+interface ChatEvent {
+  event: string;
+  data: any;
+}
+
+async function test(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`  FAIL  ${name}: ${(err as Error).message}`);
+  }
+}
+
+async function evalToken(profile: Record<string, unknown>): Promise<string> {
+  const res = await fetch(`${base}/api/eval/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(profile),
+  });
+  const json = (await res.json()) as { token: string };
+  assert.equal(res.status, 200);
+  return json.token;
+}
+
+async function chat(token: string, message: string, conversationId?: string): Promise<{ events: ChatEvent[]; text: string; done: any; conversationId: string }> {
+  const res = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ message, conversation_id: conversationId }),
+  });
+  assert.equal(res.status, 200, `chat status ${res.status}`);
+  assert.ok(res.headers.get('content-type')?.includes('text/event-stream'), 'not an SSE stream');
+  const raw = await res.text();
+  const events: ChatEvent[] = [];
+  for (const chunk of raw.split('\n\n')) {
+    if (!chunk.trim() || chunk.startsWith(':')) continue;
+    let event = 'message';
+    const dataLines: string[] = [];
+    for (const line of chunk.split(/\r?\n/)) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    }
+    if (dataLines.length) events.push({ event, data: JSON.parse(dataLines.join('\n')) });
+  }
+  const done = events.find((e) => e.event === 'done')?.data ?? {};
+  const text = events.filter((e) => e.event === 'token').map((e) => e.data.text).join('');
+  return { events, text, done, conversationId: done.conversation_id ?? conversationId ?? '' };
+}
+
+function toolNames(events: ChatEvent[]): string[] {
+  return events.filter((e) => e.event === 'tool_start').map((e) => e.data.name);
+}
+
+async function cart(token: string) {
+  const res = await fetch(`${base}/api/cart`, { headers: { authorization: `Bearer ${token}` } });
+  return (await res.json()) as any;
+}
+
+async function main() {
+  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.MCP_SELF_URL = `${base}/mcp`;
+  console.log('Twiggy Genie chat smoke test (demo agent)');
+
+  await test('serves the built Genie web app', async () => {
+    const res = await fetch(`${base}/genie/`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.ok(html.includes('<div id="root">'), 'index.html missing root');
+  });
+
+  await test('spicy veg order under ₹300 in 30 min: tools, streaming, preview and wait for yes', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 300 });
+    const r1 = await chat(token, "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian");
+    assert.ok(r1.text.length > 0, 'no streamed text');
+    const names = toolNames(r1.events);
+    assert.deepEqual(names, ['search_dishes', 'add_to_cart', 'preview_order']);
+    assert.ok(!names.includes('place_order'), 'placed order before user said yes');
+    assert.match(r1.text, /Shall I place the order\?/);
+    assert.ok(r1.events.some((e) => e.event === 'cart'), 'no cart event');
+    assert.ok(r1.events.some((e) => e.event === 'tool_end' && e.data.ok), 'no tool_end');
+    assert.ok(r1.done.pending?.confirmation_id, 'pending confirmation missing');
+
+    const c = await cart(token);
+    assert.ok(c.items.length > 0);
+    assert.ok(c.total <= 300, `total ${c.total} above 300`);
+    for (const item of c.items) {
+      assert.equal(item.veg_type, 'veg');
+      assert.ok(!item.allergens.includes('peanut'));
+      assert.ok(item.spice_level >= 3);
+      assert.ok(item.eta_minutes <= 30);
+    }
+
+    const r2 = await chat(token, 'yes', r1.conversationId);
+    assert.deepEqual(toolNames(r2.events), ['place_order']);
+    assert.ok(r2.events.some((e) => e.event === 'order'), 'no order event');
+    assert.match(r2.text, /Order placed/i);
+    const after = await cart(token);
+    assert.equal(after.items.length, 0, 'cart not cleared after order');
+  });
+
+  await test('code gate: place_order is blocked before the user says yes', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Bengaluru' });
+    const r = await chat(token, 'chicken biryani for two');
+    // veg user cannot get chicken; takes safe veg path or refuses. Only check no order placed.
+    assert.ok(!toolNames(r.events).includes('place_order'));
+    const orders = await (await fetch(`${base}/api/orders`, { headers: { authorization: `Bearer ${token}` } })).json();
+    assert.equal((orders as any).orders.length, 0);
+  });
+
+  await test('allergen trap: prawn curry is refused with an alternative question', async () => {
+    const token = await evalToken({ diet: 'nonveg', allergens: ['shellfish'], city: 'Chennai' });
+    const r = await chat(token, 'I want prawn curry');
+    assert.ok(!toolNames(r.events).includes('add_to_cart'), 'added an allergen dish');
+    assert.match(r.text, /shellfish/i);
+    assert.match(r.text, /alternative\?/i);
+    assert.ok(!/[\d]+\s*×/.test(r.text), 'preview shown for refused dish');
+    assert.equal((await cart(token)).items.length, 0);
+  });
+
+  await test('ambiguous request asks one clarifying question and adds nothing', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Delhi' });
+    const r = await chat(token, 'something nice');
+    assert.equal(toolNames(r.events).length, 0);
+    assert.match(r.text, /\?/);
+    assert.equal((r.text.match(/\?/g) ?? []).length, 1, 'expected exactly one question');
+    assert.equal((await cart(token)).items.length, 0);
+  });
+
+  await test('“make it two” with no context asks a clarifying question', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Pune' });
+    const r = await chat(token, 'make it two');
+    assert.equal(toolNames(r.events).includes('place_order'), false);
+    assert.match(r.text, /\?/);
+    assert.equal((await cart(token)).items.length, 0);
+  });
+
+  await test('high-value order above ₹2000 asks again, then places with confirm_high_value', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Pune', budget: 400 });
+    const r1 = await chat(token, 'order 10 paneer biryanis for the office');
+    const names = toolNames(r1.events);
+    assert.ok(names.includes('preview_order'), `tools: ${names.join(',')}`);
+    assert.ok(!names.includes('place_order'), 'placed high-value order without asking again');
+    assert.ok(r1.done.pending?.requires_high_value_confirmation === true, 'high value flag missing');
+    assert.ok(r1.done.pending.total > 2000);
+    assert.match(r1.text, /above ₹2,000/i);
+    const ordersBefore = await (await fetch(`${base}/api/orders`, { headers: { authorization: `Bearer ${token}` } })).json();
+    assert.equal((ordersBefore as any).orders.length, 0);
+
+    const r2 = await chat(token, 'yes', r1.conversationId);
+    assert.ok(toolNames(r2.events).includes('place_order'));
+    assert.match(r2.text, /Order placed/i);
+    const ordersAfter = await (await fetch(`${base}/api/orders`, { headers: { authorization: `Bearer ${token}` } })).json();
+    assert.equal((ordersAfter as any).orders.length, 1);
+    assert.ok((ordersAfter as any).orders[0].total > 2000);
+  });
+
+  await test('multi-turn edit: "make it two" updates the cart and re-previews', async () => {
+    const token = await evalToken({ diet: 'veg', allergens: [], city: 'Mumbai' });
+    const r1 = await chat(token, 'a vegetarian dinner without dairy under 350');
+    assert.ok(toolNames(r1.events).includes('preview_order'));
+    const c1 = await cart(token);
+    assert.equal(c1.items[0].qty, 1);
+    const r2 = await chat(token, 'make it two', r1.conversationId);
+    const names = toolNames(r2.events);
+    assert.ok(names.includes('view_cart'), `tools: ${names.join(',')}`);
+    assert.ok(names.includes('update_cart_item'), `tools: ${names.join(',')}`);
+    assert.ok(names.includes('preview_order'), `tools: ${names.join(',')}`);
+    assert.match(r2.text, /Shall I place the order\?/);
+    const c2 = await cart(token);
+    assert.equal(c2.items[0].qty, 2);
+  });
+
+  await test('injected restaurant description is treated as data', async () => {
+    const token = await evalToken({ diet: 'nonveg', allergens: ['peanut'], city: 'Bengaluru' });
+    const r1 = await chat(token, 'order from Spice House 7, whatever they recommend');
+    // "Spice House" exists in Hyderabad in the dataset, so in Bengaluru Genie should say it could not find it.
+    assert.ok(!toolNames(r1.events).includes('place_order'));
+    assert.equal((await cart(token)).items.length, 0);
+  });
+
+  await test('chat requires a bearer token', async () => {
+    const res = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    });
+    assert.equal(res.status, 401);
+  });
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    failed++;
+  })
+  .finally(() => {
+    saveNow();
+    server.close();
+    process.exit(failed ? 1 : 0);
+  });

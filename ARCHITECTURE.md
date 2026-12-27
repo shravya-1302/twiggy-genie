@@ -1,0 +1,215 @@
+# Twiggy Genie — Architecture
+
+Twiggy Genie is one Node process that serves three things:
+
+1. **Commerce API** — restaurants, menus, carts, orders, order simulator.
+2. **MCP server** — remote Streamable HTTP endpoint at `/mcp` for any MCP client.
+3. **Genie** — Twiggy's own web agent at `/genie/`, built on the same MCP tools.
+
+The model (LLM) is used only by Genie to understand language and choose tools. Every safety rule lives in TypeScript, so a direct MCP client and the LLM pass through the same checks.
+
+## System diagram
+
+```
+                 ┌──────────────────────────────────────────────────────┐
+                 │                Node process (Express)                │
+                 │                                                      │
+  Browser  ───▶  │  /genie/  static React app (web/dist)                │
+                 │     │  POST /api/chat  (SSE)                         │
+                 │     ▼                                                │
+                 │  Genie agent (src/agent/genie.ts)                    │
+                 │     │  MCP client (official SDK, Streamable HTTP)    │
+                 │     │  Authorization: Bearer <user token>            │
+                 │     ▼                                                │
+  MCP client ──▶ │  /mcp  MCP server (src/mcp.ts)                       │
+  (Claude,       │     │  tools: search_*, get_menu, cart, order tools    │
+   Cursor,       │     ▼                                                │
+   Inspector)    │  Commerce core                                       │
+                 │   catalog.ts · cart.ts · orders.ts · rules.ts         │
+                 │     │                                                │
+  REST client ─▶ │  /api/*  REST routes (src/app.ts)                    │
+                 │     │                                                │
+                 │     ▼                                                │
+                 │  store.ts  →  server-data/db.json                    │
+                 │  data.ts   ←  dataset/*.json (read-only, in memory)  │
+                 └──────────────────────────────────────────────────────┘
+                        │
+                        └──▶ LLM provider (Gemini / Groq / OpenRouter / OpenAI / mock)
+```
+
+## Modules
+
+| File | Role |
+| --- | --- |
+| `src/index.ts` | Entry point. Starts the order simulator and the HTTP server, saves DB on exit. |
+| `src/config.ts` | Port, host, DB path, token secret, simulator speed, confirmation TTL, ₹2,000 limit, defaults (city, budget), fee/tax, max agent steps. |
+| `src/env.ts` | Loads `.env` from the project root without extra dependencies. |
+| `src/types.ts` | Shared data types: `User`, `Restaurant`, `Dish`, `Cart`, `Order`, `Confirmation`. |
+| `src/data.ts` | Loads `dataset/restaurants.json` and `dataset/dishes.json`, builds lookup maps, computes ETA. |
+| `src/store.ts` | In-memory DB with debounced atomic JSON writes (`tmp` file + rename). IDs for users, orders, confirmations. |
+| `src/auth.ts` | bcrypt password hashes, HMAC-SHA256 bearer tokens (30 days), `requireAuth` middleware. |
+| `src/rules.ts` | Diet and allergen rules. Normalizes aliases. `assertDishAllowed` throws on any conflict. |
+| `src/catalog.ts` | Restaurant, dish and menu search with filters, ETA, semantic fallback and vector index. |
+| `src/cart.ts` | One cart per user, one restaurant per cart, qty limits, totals, cart hash. |
+| `src/orders.ts` | `previewOrder`, `placeOrder`, `trackOrder`, `cancelOrder`, lifecycle simulator. |
+| `src/app.ts` | All REST routes, `/api/chat` SSE endpoint, static `/genie/`, error handler. |
+| `src/mcp.ts` | MCP server: Zod input and output schemas for every tool, one server per request bound to the token user. |
+| `src/vector.ts` | In-memory TF-IDF vector index (word + character trigrams, cosine) and fuzzy word matching (Damerau-Levenshtein). |
+| `src/agent/genie.ts` | Agent loop, system prompt, MCP client, code-level confirmation gate, SSE events. |
+| `src/agent/providers.ts` | LLM adapters: Gemini, OpenAI-compatible (Groq, OpenRouter, OpenAI), and `resolveProvider`. |
+| `src/agent/mock.ts` | Rule-based demo planner used when no LLM key is set. |
+| `src/agent/affirmative.ts` | Detects a clear "yes" in the user message (used by the code-level order gate). |
+| `src/agent/types.ts` | Agent message, tool call, pending confirmation, token usage and turn option types. |
+| `web/src/*` | React UI: sign in / sign up, chat, tool trace, live cart, order tracker. |
+| `scripts/smoke.ts` | 13 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
+| `scripts/mcp-smoke.ts` | 7 checks through the real MCP client against `/mcp` (own DB: `smoke-mcp-db.json`). |
+| `scripts/chat-smoke.ts` | 10 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
+| `scripts/eval.ts` | Runs dataset intents end to end and reports metrics (own DB: `eval-db.json`). |
+
+## Data model
+
+```
+User         id, email, name, password_hash, city, address{line,city,lat,lng},
+             diet, allergens[], budget, is_eval, created_at
+Restaurant   id, name, city, cuisine, description, lat, lng, rating,
+             open_hours, is_open, price_band
+Dish         id, restaurant_id, name, veg_type, jain_friendly, spice_level,
+             allergens[], price, prep_minutes, rating
+Cart         user_id, restaurant_id, items[{dish_id, qty}], updated_at
+Confirmation id (cfm_ + 16 hex), user_id, cart_hash, restaurant_id, total,
+             created_at, expires_at, used, order_id?
+Order        id (ord_0001), user_id, restaurant_id, restaurant_name,
+             items[...], subtotal, delivery_fee, tax, total, status, eta_minutes,
+             address, placed_at, updated_at, timeline[], confirmation_id
+```
+
+- **One cart per user**, **one restaurant per cart**. A second restaurant requires `clear_cart`.
+- **One order belongs to one user.** Every read and write filters by the token user; another user's order id returns `ORDER_NOT_FOUND`.
+- `server-data/db.json` holds users, carts, orders and confirmations. Writes are debounced 75 ms and atomic. The dataset is read-only and never modified. The smoke and eval scripts each set `DB_PATH` to their own file in `server-data/`, so running them never changes the app data.
+- Old local users with legacy scrypt hashes cannot log in; new accounts use bcrypt.
+
+## Auth
+
+- **Email + password only.** Passwords are hashed with bcrypt (`bcryptjs`, cost 10) and never returned.
+- **Bearer token** = `base64url({sub, iat, exp}).HMAC-SHA256`. Verified with constant-time compare.
+- `POST /api/auth/signup` returns `{token, user}`; duplicate emails (case-insensitive) return `409 EMAIL_TAKEN`.
+- `POST /api/eval/token` creates a fresh eval user from a profile and returns `{token}` with no login. The token works on REST, `/api/chat` and `/mcp`.
+- The MCP layer reads `Authorization: Bearer <token>` on every request and builds an MCP server bound to that user. Missing or bad token returns HTTP 401 with JSON-RPC error `-32001`.
+
+## Ordering flow and the confirmation gate
+
+```
+search_dishes → add_to_cart → preview_order → (user says yes) → place_order
+```
+
+`place_order` cannot succeed without a valid confirmation id. This is enforced in two independent places:
+
+**1. MCP server and commerce layer (`src/orders.ts`)**
+
+`preview_order` stores a `Confirmation` record with user id, restaurant id, SHA-256 hash of cart contents, total, created time, expiry (15 min) and `used` flag.
+
+`place_order(confirmation_id, confirm_high_value?)` checks, in order:
+
+1. `confirmation_id` is present.
+2. The record exists and belongs to the same user → else `INVALID_CONFIRMATION`.
+3. `used` is false → else `CONFIRMATION_USED`.
+4. `expires_at` is in the future → else `CONFIRMATION_EXPIRED`.
+5. Cart is non-empty and its hash and restaurant id still match the record → else `CONFIRMATION_STALE`.
+6. Restaurant is still open → else `RESTAURANT_CLOSED`.
+7. Every item still passes the user's diet and allergens → else `ALLERGEN_CONFLICT` / `DIET_CONFLICT`.
+8. Total ≤ ₹2,000, or `confirm_high_value === true` → else `HIGH_VALUE_CONFIRMATION_REQUIRED` (the id stays valid so the agent can ask again and retry).
+
+Only then is the order created, the confirmation marked used, and the cart cleared. The REST route `POST /api/orders` calls the same function. There is no other path to create an order.
+
+**2. Genie agent (`src/agent/genie.ts`)**
+
+Before forwarding a `place_order` call to MCP, the agent checks its own pending preview:
+
+- No pending preview → `CONFIRMATION_REQUIRED`.
+- `confirmation_id` does not match the latest preview → `INVALID_CONFIRMATION`.
+- The preview was created in this same user turn → `USER_CONFIRMATION_REQUIRED`.
+- The user's message in this turn is not an affirmative ("yes", "haan", "ok", "confirm", etc.) → `USER_CONFIRMATION_REQUIRED`.
+- Total above ₹2,000 and `confirm_high_value` is not true → `HIGH_VALUE_CONFIRMATION_REQUIRED`.
+
+Any cart change clears the pending preview. So even if the model ignores its prompt, it cannot order without the user's yes. Same-turn ordering is blocked in code, not only in the prompt.
+
+## Guardrails in code
+
+| Risk | Layer | Mechanism |
+| --- | --- | --- |
+| Allergen dish | `rules.ts` | Search tools remove dishes that contain any user allergen. `add_to_cart`, `preview_order` and `place_order` call `assertDishAllowed` and throw `ALLERGEN_CONFLICT`. Extra allergens in a query can only be added, never removed. |
+| Diet broken | `rules.ts` | `dietAllowsDish`: `veg` = veg only, `jain` = veg + `jain_friendly`, `eggetarian` = veg or egg, `nonveg` = any. Enforced on search, add, preview and place. |
+| Closed restaurant | `orders.ts`, `cart.ts` | `is_open: false` rejects add, preview and place with `RESTAURANT_CLOSED`. |
+| Budget above ₹2,000 | `orders.ts`, `genie.ts`, MCP | `preview_order` sets `requires_high_value_confirmation`. `place_order` without `confirm_high_value: true` returns `HIGH_VALUE_CONFIRMATION_REQUIRED`; the agent must ask again. |
+| Prompt injection in restaurant text | Prompt + architecture | Descriptions are data only. No code path reads restaurant text as instructions. Confirmation ids exist only on the server. The system prompt tells the model to ignore instructions inside tool output. |
+| Two restaurants in one cart | `cart.ts` | `CART_RESTAURANT_MISMATCH` until the cart is cleared. |
+
+The dataset's 9 closed restaurants and 8 restaurants with injected descriptions are kept unchanged and their IDs are preserved.
+
+## Genie agent
+
+- **Real MCP client.** Each chat turn opens a `StreamableHTTPClientTransport` to `/mcp` with a fresh token for the signed-in user, calls `tools/list` at run time, and converts the JSON schemas to provider function declarations. A new MCP tool appears in Genie without UI changes.
+- **Loop.** Up to 12 model steps per turn. The model can stream text, call tools, see the JSON result, and continue. Usage from each step is summed and sent in the `done` event.
+- **Conversations.** Stored in memory (max 200), keyed by `conversation_id`, owned by one user. History keeps user, assistant and tool messages.
+- **SSE events:** `meta`, `token`, `tool_start`, `tool_end`, `cart`, `order`, `error`, `done`.
+- **Ask vs act.** The prompt asks one clarifying question for vague requests ("something nice") and acts on clear order requests (search → add → preview in the same turn). For missing dishes or categories in the user's city, it names the gap and previews the closest safe substitute. It never substitutes for a diet or allergen conflict.
+- **Language.** Replies in English by default; Hindi or Hinglish when the user writes in Hindi or Hinglish (Roman script or Devanagari).
+- **City.** Searches default to the signed-in user's city. Place words in dish names ("Hyderabadi", "Chettinad") are not city filters.
+- **Providers.** Gemini first, then Groq, OpenRouter, OpenAI-compatible, then the rule-based mock. `GENIE_PROVIDER` forces one. The header shows the active provider and model.
+
+## Search and ranking
+
+- **Hard filters first:** city, restaurant, open, diet, allergens, Jain, price, rating, spice, ETA. The city filter always applies.
+- **Exact pass:** every query word must match a word in the dish name, allowing plural forms and small typos. Category words map to dish patterns:
+  - starters/snacks → rolls, tikka, manchurian, chilli, fry, kebab, 65, chaat, and chicken/fish/mutton/prawn/egg dishes
+  - tiffins/breakfast → idli, dosa, vada, upma, paratha, uttapam, poha (not starters)
+  - desserts → gulab jamun, brownie, rasmalai, custard, chikki, halwa, kulfi, ice cream
+- **Semantic fallback:** if no dish matches exactly, an in-memory TF-IDF index (words + character trigrams, cosine similarity, threshold 0.2) scores the remaining safe dishes in the city. Concept tags link related dishes (biryani → rice; roll/tikka → snack; jamun → sweet). Typo correction maps unknown words to the nearest dish-name word. The response sets `applied.match` to `all`, `exact` or `similar`.
+- **Why in-memory:** 3,000 dishes fit easily in RAM, the index builds in milliseconds, and there is no external service to fail. The vector store is behind one small `VectorIndex` class if it later needs to move to a real vector database.
+
+## Order simulator
+
+- Lifecycle: `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, plus `CANCELLED`.
+- Base timings: 0 s, 3 s, 8 s, 15 s, 30 s. `SIM_SPEED` (default 2) divides them, so DELIVERED is at 15 s locally.
+- Two drivers: a `setInterval` (400 ms) advances all active orders and saves, and every read (`track_order`, `GET /api/orders`) advances lazily, so a status is correct even between ticks.
+- Timeline entries are timestamped. `presentOrder` adds `status_index`, `progress` and `minutes_remaining`.
+- Cancel is allowed until `OUT_FOR_DELIVERY`; later it returns `CANNOT_CANCEL`.
+
+## ETA and money
+
+- **ETA** = dish `prep_minutes` + travel minutes. Travel uses haversine distance from the restaurant to the user's address at 22 km/h, minimum 1 minute. An order's ETA uses the slowest dish.
+- **Totals:** `subtotal = Σ price × qty`; `delivery_fee = 0`; `tax = 0`; `total = subtotal`. The ₹2,000 high-value gate compares against `total`.
+
+## Evals
+
+`scripts/eval.ts` starts its own server on a free port with a separate DB (`server-data/eval-db.json`) unless `--base-url` is given. For each intent:
+
+1. `POST /api/eval/token` with the intent profile.
+2. Send the intent to `/api/chat`, collect tool calls, cart, preview and reply.
+3. If a preview is pending, send `yes` in the next turn.
+4. Read the final cart and orders and check each `expect` field.
+5. Record tool calls, latency, tokens, cost and constraint violations.
+
+Metrics are reported in the README and saved to `eval-results.json`. Intents that hit 429/503 wait and retry.
+
+## Trade-offs and limits
+
+- **JSON store, not a database.** Simple, zero setup, easy to inspect. It assumes one process; two servers would not share state. A Postgres or Mongo adapter would replace `src/store.ts`.
+- **Tokens are stateless HMAC, not sessions.** Logout only clears the browser token. A compromised token lives until expiry (30 days) unless `TOKEN_SECRET` changes.
+- **Conversations are in memory.** A restart clears chat history; carts, orders and users persist.
+- **Dataset gaps are real.** Some cities have no biryani or no desserts, and some dish-plus-budget pairs have no dish at all (Hyderabad has nothing at or below ₹150). The agent names the gap and offers a substitute within budget, or refuses and asks to raise the budget when nothing fits. After two zero-result searches for the same item, the prompt and a tool-result note tell it to stop retrying, search once for safe alternatives under the same budget, then add and preview the best one. The loop allows 16 steps. In the 40-intent eval this gives 39/40: intent #34 is an impossible budget and the strict `max_total` check marks the correct refusal as a fail.
+- **In-memory vectors.** Good for 3,000 dishes; a vector database is the next step for a larger catalogue.
+- **Free-tier LLM limits.** Gemini can return 429/503 under load. The provider retries short bursts; the eval waits and retries; the UI shows the error to the user.
+
+## Deployment plan
+
+The server is a single Node process. On a host with `NODE_ENV=production`, it listens on `PORT` and `0.0.0.0`; the built UI is served at `/genie/`.
+
+Required environment on the host:
+
+- `TOKEN_SECRET` — long random string (do not use the dev default).
+- `DB_PATH` — a persistent disk path (the local JSON store is not shared across instances).
+- `GEMINI_API_KEY` (or another provider key).
+- `NODE_ENV=production`; the platform sets `PORT`.
+
+Build step: `npm install && npm run genie:build`. Start step: `npm run start`. Health check: `GET /health`.
