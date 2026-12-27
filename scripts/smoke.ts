@@ -16,7 +16,7 @@ process.env.DB_PATH = process.env.SMOKE_DB_PATH ?? path.join(ROOT, 'server-data'
 
 const { app } = await import('../src/app.js');
 const { dishes, restaurantById } = await import('../src/data.js');
-const { startSimulator } = await import('../src/orders.js');
+const { startSimulator, latestOrder } = await import('../src/orders.js');
 const { db, saveNow } = await import('../src/store.js');
 
 const server = app.listen(0, '127.0.0.1');
@@ -349,6 +349,33 @@ async function main() {
     assert.equal(del.json.restaurant, null);
   });
 
+  await test('checkout requires a fresh preview after address or price changes', async () => {
+    const token = await evalToken({ diet: 'nonveg', allergens: [], city: 'Bengaluru' });
+    const dish = dishes.find((d) => d.restaurant_id === 'R001')!;
+    await call('POST', '/api/cart/items', token, { dish_id: dish.id });
+    const preview = () => call('POST', '/api/orders/preview', token);
+    const place = (confirmation_id: string) => call('POST', '/api/orders', token, { confirmation_id });
+
+    const first = await preview();
+    const update = await call('PATCH', '/api/me', token, { address: '42 New Street' });
+    assert.equal(update.status, 200);
+    assert.equal((await place(first.json.confirmation_id)).json.error.code, 'CONFIRMATION_STALE');
+
+    const second = await preview();
+    const originalPrice = dish.price;
+    try {
+      dish.price += 10;
+      assert.equal((await place(second.json.confirmation_id)).json.error.code, 'CONFIRMATION_STALE');
+      const fresh = await preview();
+      const placed = await place(fresh.json.confirmation_id);
+      assert.equal(placed.status, 201);
+      assert.equal(placed.json.address.line, '42 New Street');
+      assert.equal(placed.json.total, fresh.json.total);
+    } finally {
+      dish.price = originalPrice;
+    }
+  });
+
   await test('confirmation flow: no confirmation / bad / reused / stale', async () => {
     const token = await evalToken({ diet: 'nonveg', allergens: [], city: 'Bengaluru' });
     const dish = dishes.find((d) => d.restaurant_id === 'R001')!;
@@ -394,6 +421,13 @@ async function main() {
     // Per-user isolation: other user cannot track the order.
     const trackOther = await call('GET', `/api/orders/${placed.json.id}`, other);
     assert.equal(trackOther.status, 404);
+
+    // Simulate crossing the delivery deadline between timer ticks.
+    const order = db.orders.find((o) => o.id === placed.json.id)!;
+    const owner = db.users.find((u) => u.id === order.user_id)!;
+    order.placed_at = new Date(0).toISOString();
+    assert.throws(() => latestOrder(owner, true), { code: 'ORDER_NOT_FOUND' });
+    assert.equal(latestOrder(owner).status, 'DELIVERED');
   });
 
   await test('high-value orders above 2000 need explicit confirmation', async () => {

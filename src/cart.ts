@@ -21,12 +21,12 @@ export function totalsFor(subtotal: number) {
   return { subtotal, delivery_fee: DELIVERY_FEE, tax, total: subtotal + DELIVERY_FEE + tax };
 }
 
-export function cartHash(cart: Cart): string {
+export function cartHash(cart: Cart, { line, city, lat, lng }: User['address']): string {
   const items = [...cart.items]
     .sort((a, b) => a.dish_id.localeCompare(b.dish_id))
     .map((i) => `${i.dish_id}:${i.qty}`)
     .join(',');
-  return createHash('sha256').update(`${cart.restaurant_id ?? ''}|${items}`).digest('hex');
+  return createHash('sha256').update(JSON.stringify([cart.restaurant_id, items, line, city, lat, lng])).digest('hex');
 }
 
 export function cartSummary(user: User) {

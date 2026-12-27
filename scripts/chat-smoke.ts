@@ -129,6 +129,16 @@ async function main() {
     assert.equal(after.items.length, 0, 'cart not cleared after order');
   });
 
+  await test('refusals, questions and edits cannot authorize checkout', async () => {
+    const { isAffirmative } = await import('../src/agent/affirmative.js');
+    for (const reply of ["please don't confirm", "don't do it", 'yes, but remove the drink', 'confirm?', 'kar do mat']) {
+      assert.equal(isAffirmative(reply), false, reply);
+    }
+    for (const reply of ['Yes!', 'yes, please', 'haan ji', 'kar do']) {
+      assert.equal(isAffirmative(reply), true, reply);
+    }
+  });
+
   await test('code gate: place_order is blocked before the user says yes', async () => {
     const token = await evalToken({ diet: 'veg', allergens: [], city: 'Bengaluru' });
     const r = await chat(token, 'chicken biryani for two');

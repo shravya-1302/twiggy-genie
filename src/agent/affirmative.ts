@@ -1,18 +1,15 @@
-/**
- * Detects whether a user message clearly confirms a pending preview
- * (for example "yes", "confirm", "place the order", "haan").
- * The agent uses this in code so a place_order call cannot happen until the user says yes.
- */
-const AFFIRM_RE =
-  /^(?:yes|yep|yeah|yup|ok(?:ay)?|sure|confirm(?:ed)?|place it|place the order|go ahead|do it|sounds good|haan(?:\s+ji)?|ha|han|theek hai|thik hai|please do|order it|book it|chalega|(?:order\s+)?kar\s+do|bhej\s+do|haan\s+kar\s+do)\b/i;
-
-const REJECT_RE = /^(?:no|nope|nahi|nahin|na|not now|cancel|wait|stop|mat\s+kar|ruk\w*)\b/;
-const SHORT_YES_RE = /\b(?:yes|confirm|place (?:the )?order|go ahead|do it|kar\s+do|bhej\s+do|chalega)\b/i;
-const SHORT_YES_MAX_LENGTH = 50;
+// Accept only a complete confirmation. A matching word inside a refusal, question
+// or edit request must never authorize checkout.
+const APPROVALS = new Set([
+  'yes please', 'yes, please', 'yes confirm', 'yes, confirm', 'please confirm',
+  'yes place it', 'yes, place it', 'yes go ahead', 'yes, go ahead', 'please place the order',
+  'yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'confirm', 'confirmed',
+  'place it', 'place the order', 'place order', 'go ahead', 'do it', 'sounds good',
+  'please do', 'order it', 'book it', 'haan', 'haan ji', 'ha', 'han', 'theek hai',
+  'thik hai', 'chalega', 'kar do', 'order kar do', 'bhej do', 'haan kar do', 'haan, kar do',
+]);
 
 export function isAffirmative(text: string): boolean {
-  const t = text.trim().toLowerCase().replace(/[!.?]+$/g, '');
-  if (!t) return false;
-  if (REJECT_RE.test(t)) return false;
-  return AFFIRM_RE.test(t) || (SHORT_YES_RE.test(t) && t.length < SHORT_YES_MAX_LENGTH);
+  const reply = text.trim().toLowerCase().replace(/[!.]+$/, '').replace(/\s+/g, ' ').trim();
+  return APPROVALS.has(reply);
 }
