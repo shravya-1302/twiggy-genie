@@ -21,7 +21,7 @@ import {
 } from './data.js';
 import { ApiError } from './errors.js';
 import { getDishForUser, getMenu, getRestaurantWithEta, searchDishes, searchRestaurants } from './catalog.js';
-import { CONFIRMATION_TTL_MS, DEFAULT_BUDGET, DEFAULT_CITY, HIGH_VALUE_LIMIT, ROOT_DIR, SIM_SPEED } from './config.js';
+import { CONFIRMATION_TTL_MS, DEFAULT_BUDGET, DEFAULT_CITY, DEFAULT_DIET, HIGH_VALUE_LIMIT, ROOT_DIR, SIM_SPEED } from './config.js';
 import { cancelOrder, listOrders, ORDER_STATUSES, placeOrder, previewOrder, trackOrder } from './orders.js';
 import { mcpHandler } from './mcp.js';
 import { runChat, type Emit } from './agent/genie.js';
@@ -64,7 +64,7 @@ function resolveCity(input: unknown, fallback = DEFAULT_CITY): string {
   return city;
 }
 
-function resolveDiet(input: unknown, fallback: User['diet'] = 'nonveg'): User['diet'] {
+function resolveDiet(input: unknown, fallback: User['diet'] = DEFAULT_DIET): User['diet'] {
   if (input === undefined || input === null || input === '') return fallback;
   const diet = normalizeDiet(input);
   if (!diet) throw new ApiError(400, 'INVALID_DIET', `Diet must be one of: ${DIETS.join(', ')}.`);
@@ -179,6 +179,7 @@ app.get('/api/meta', (_req, res) => {
   res.json({
     cities: CITIES,
     default_city: DEFAULT_CITY,
+    default_diet: DEFAULT_DIET,
     default_budget: DEFAULT_BUDGET,
     cuisines: CUISINES,
     allergens: ALLERGENS,

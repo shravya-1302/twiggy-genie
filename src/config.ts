@@ -34,8 +34,9 @@ export const HIGH_VALUE_LIMIT = positiveInt('HIGH_VALUE_LIMIT', 2000);
 export const TRAVEL_SPEED_KMH = positiveInt('TRAVEL_SPEED_KMH', 22);
 export const MAX_ITEM_QTY = positiveInt('MAX_ITEM_QTY', 50);
 
-/** Used when a request does not include a city or budget. */
-export const DEFAULT_CITY = 'Bengaluru';
+/** Used when a request does not include a city, diet or budget. */
+export const DEFAULT_CITY = process.env.DEFAULT_CITY?.trim() || 'Bengaluru';
+export const DEFAULT_DIET = (process.env.DEFAULT_DIET?.trim() || 'veg') as 'veg' | 'jain' | 'eggetarian' | 'nonveg';
 export const DEFAULT_BUDGET = positiveInt('DEFAULT_BUDGET', 500);
 
 /** Delivery fee and tax are 0 in this version (total = subtotal). */

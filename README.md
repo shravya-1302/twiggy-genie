@@ -40,6 +40,8 @@ Environment variables:
 | `HIGH_VALUE_LIMIT` | 2000 | Totals above this many rupees require explicit high-value approval. |
 | `MAX_ITEM_QTY` | 50 | Maximum units per dish in the cart. |
 | `DEFAULT_BUDGET` | 500 | Default budget in rupees for new profiles, including the Genie form. |
+| `DEFAULT_CITY` | Bengaluru | Default city for new profiles and the eval token. |
+| `DEFAULT_DIET` | veg | Default diet for new profiles and the eval token. |
 | `MAX_AGENT_STEPS` | 16 | Maximum agent iterations per turn. |
 | `TRAVEL_SPEED_KMH` | 22 | Travel speed for ETA estimates. |
 | `DB_PATH` | `server-data/db.json` | JSON persistence file for users, carts, orders and confirmations (used when `DATABASE_URL` is not set). |
