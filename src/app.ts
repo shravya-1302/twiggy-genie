@@ -178,6 +178,8 @@ app.get('/health', (_req, res) => {
 app.get('/api/meta', (_req, res) => {
   res.json({
     cities: CITIES,
+    default_city: DEFAULT_CITY,
+    default_budget: DEFAULT_BUDGET,
     cuisines: CUISINES,
     allergens: ALLERGENS,
     diets: DIETS,

@@ -129,6 +129,17 @@ async function main() {
     assert.equal(after.items.length, 0, 'cart not cleared after order');
   });
 
+  await test('no qualifying dessert leaves the cart empty and asks before changing constraints', async () => {
+    for (const city of ['Mumbai', 'Hyderabad']) {
+      const token = await evalToken({ city, diet: 'veg', allergens: ['tree_nut'] });
+      const result = await chat(token, 'a dessert under 150');
+      assert.deepEqual(toolNames(result.events), ['search_restaurants']);
+      assert.match(result.text, /suggest something else/i);
+      assert.equal((await cart(token)).items.length, 0);
+      assert.ok(!result.done.pending);
+    }
+  });
+
   await test('refusals, questions and edits cannot authorize checkout', async () => {
     const { isAffirmative } = await import('../src/agent/affirmative.js');
     for (const reply of ["please don't confirm", "don't do it", 'yes, but remove the drink', 'confirm?', 'kar do mat']) {

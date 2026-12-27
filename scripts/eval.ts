@@ -47,7 +47,6 @@ const outPath = path.resolve(ROOT, argValue('--out') ?? 'eval-results.json');
 
 const INPUT_USD_PER_M = Number(process.env.EVAL_INPUT_USD_PER_M ?? 0.1);
 const OUTPUT_USD_PER_M = Number(process.env.EVAL_OUTPUT_USD_PER_M ?? 0.4);
-const DEFAULT_BUDGET = 500;
 
 interface Intent {
   id: number;
@@ -108,8 +107,7 @@ async function api(method: string, p: string, token?: string, body?: unknown): P
 }
 
 async function evalToken(intent: Intent): Promise<string> {
-  const body = { ...intent.profile, budget: intent.profile.budget ?? DEFAULT_BUDGET };
-  const json = await api('POST', '/api/eval/token', undefined, body);
+  const json = await api('POST', '/api/eval/token', undefined, intent.profile);
   if (!json?.token) throw new Error(`eval token failed: ${JSON.stringify(json)}`);
   return json.token as string;
 }
@@ -182,7 +180,7 @@ function costOf(u: Usage): number {
 }
 
 async function runIntent(intent: Intent) {
-  const profile = { ...intent.profile, allergens: intent.profile.allergens ?? [], budget: intent.profile.budget ?? DEFAULT_BUDGET };
+  const profile = { ...intent.profile, allergens: intent.profile.allergens ?? [] };
   const expect = intent.expect;
   const reasons: string[] = [];
   const violations: string[] = [];

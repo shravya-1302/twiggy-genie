@@ -4,6 +4,7 @@
  * so the Genie UI and eval script work offline. Set GEMINI_API_KEY or GROQ_API_KEY for the real LLM.
  */
 import type { AgentMessage, PendingConfirmation, ProviderTurnResult, ToolCall } from './types.js';
+import { HIGH_VALUE_LIMIT } from '../config.js';
 import type { User } from '../types.js';
 import { isAffirmative } from './affirmative.js';
 import { replyLanguageFor, type ReplyLanguage } from './language.js';
@@ -13,6 +14,8 @@ const FOOD_WORDS = [
   'momos', 'sandwich', 'pasta', 'soup', 'salad', 'kebab', 'tikka', 'masala', 'upma', 'vada',
   'pav bhaji', 'gulab', 'brownie', 'ice cream', 'kulfi', 'lassi', 'prawn', 'egg', 'chaat', 'pizza', 'burger',
 ];
+
+const highValueLabel = HIGH_VALUE_LIMIT.toLocaleString('en-IN');
 
 const CATEGORY_MAP: Record<string, string> = {
   dessert: 'Desserts',
@@ -235,13 +238,13 @@ function previewText(d: any, lang: ReplyLanguage = 'en'): string {
   if (lang === 'hinglish') {
     const head = `Aapka order preview ${d.restaurant?.name ?? 'Twiggy'} se:`;
     const tail = d.requires_high_value_confirmation
-      ? `Aapka total ₹${d.total} hai, jo ₹2,000 se zyada hai. Order confirm karte hain?`
+      ? `Aapka total ₹${d.total} hai, jo ₹${highValueLabel} se zyada hai. Order confirm karte hain?`
       : 'Order place karun?';
     return `${head}\n${lines.join('\n')}\nTotal: ₹${d.total} · ETA lagbhag ${d.eta_minutes} min\n${tail}`;
   }
   const head = `Here's your order preview from ${d.restaurant?.name ?? 'Twiggy'}:`;
   const tail = d.requires_high_value_confirmation
-    ? `Your total is ₹${d.total}, which is above ₹2,000. Do you confirm this order?`
+    ? `Your total is ₹${d.total}, which is above ₹${highValueLabel}. Do you confirm this order?`
     : 'Shall I place the order?';
   return `${head}\n${lines.join('\n')}\nTotal: ₹${d.total} · ETA about ${d.eta_minutes} min\n${tail}`;
 }
@@ -369,8 +372,8 @@ export function mockTurn(opts: {
     if (last.name === 'place_order') {
       if (last.code === 'HIGH_VALUE_CONFIRMATION_REQUIRED') {
         return say(
-          'Your total is above ₹2,000, so I need one more confirmation from you. Do you confirm this order?',
-          'Aapka total ₹2,000 se zyada hai, isliye ek baar aur confirmation chahiye. Order confirm karte hain?',
+          `Your total is above ₹${highValueLabel}, so I need one more confirmation from you. Do you confirm this order?`,
+          `Aapka total ₹${highValueLabel} se zyada hai, isliye ek baar aur confirmation chahiye. Order confirm karte hain?`,
         );
       }
       if (last.code === 'INVALID_CONFIRMATION' || last.code === 'CONFIRMATION_EXPIRED' || last.code === 'CONFIRMATION_STALE' || last.code === 'CONFIRMATION_USED') {
@@ -409,7 +412,7 @@ export function mockTurn(opts: {
       if (!restaurants.length) {
         const what = parsed.restaurantQuery ?? parsed.category ?? 'option';
         return say(
-          `I couldn't find a ${what} that fits your diet and allergies in ${user.city}. Would you like me to suggest something else?`,
+          `I couldn't find a match for ${what} in ${user.city} that fits your diet, allergies and other limits. Would you like me to suggest something else?`,
           `Aapke diet aur allergy ke hisaab se ${what} ${user.city} mein nahi mila. Kuch aur suggest karun?`,
         );
       }

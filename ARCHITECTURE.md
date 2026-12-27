@@ -108,7 +108,7 @@ search_dishes → add_to_cart → preview_order → (user says yes) → place_or
 
 **1. MCP server and commerce layer (`src/orders.ts`)**
 
-`preview_order` stores a `Confirmation` record with user id, restaurant id, SHA-256 hash of cart contents, total, created time, expiry (15 min) and `used` flag.
+`preview_order` stores a `Confirmation` record with user id, restaurant id, SHA-256 hash of cart contents and delivery address, total, created time, expiry (15 min) and `used` flag.
 
 `place_order(confirmation_id, confirm_high_value?)` checks, in order:
 
@@ -116,10 +116,11 @@ search_dishes → add_to_cart → preview_order → (user says yes) → place_or
 2. The record exists and belongs to the same user → else `INVALID_CONFIRMATION`.
 3. `used` is false → else `CONFIRMATION_USED`.
 4. `expires_at` is in the future → else `CONFIRMATION_EXPIRED`.
-5. Cart is non-empty and its hash and restaurant id still match the record → else `CONFIRMATION_STALE`.
+5. Cart is non-empty and its address-inclusive hash and restaurant id still match the record → else `CONFIRMATION_STALE`.
 6. Restaurant is still open → else `RESTAURANT_CLOSED`.
 7. Every item still passes the user's diet and allergens → else `ALLERGEN_CONFLICT` / `DIET_CONFLICT`.
-8. Total ≤ ₹2,000, or `confirm_high_value === true` → else `HIGH_VALUE_CONFIRMATION_REQUIRED` (the id stays valid so the agent can ask again and retry).
+8. Recalculated total matches the preview → else `CONFIRMATION_STALE`.
+9. Total ≤ `HIGH_VALUE_LIMIT` (default ₹2,000), or `confirm_high_value === true` → else `HIGH_VALUE_CONFIRMATION_REQUIRED` (the id stays valid so the agent can ask again and retry).
 
 Only then is the order created, the confirmation marked used, and the cart cleared. The REST route `POST /api/orders` calls the same function. There is no other path to create an order.
 
@@ -204,15 +205,16 @@ Metrics are reported in the README and saved to `eval-results.json`. Intents tha
 - **In-memory vectors.** Good for 3,000 dishes; a vector database is the next step for a larger catalogue.
 - **Free-tier LLM limits.** Gemini can return 429/503 under load. The provider retries short bursts; the eval waits and retries; the UI shows the error to the user.
 
-## Deployment plan
+## Runtime configuration
+
+`src/config.ts` reads server settings once at startup. The same quantity cap applies in the cart and MCP schemas. Checkout, MCP descriptions and both agent modes use the same high-value threshold. Amounts in the examples assume the defaults. The signup form reads the default budget and city from `GET /api/meta`. A missing local signing key creates a fresh key each time the server starts.
+
+## Deployment
 
 The server is a single Node process. On a host with `NODE_ENV=production`, it listens on `PORT` and `0.0.0.0`; the built UI is served at `/genie/`.
 
-Required environment on the host:
+The Render blueprint runs `npm ci --include=dev` and `npm start` with the committed `web/dist`. Rebuild it after UI changes with `npm ci --prefix web` and `npm run genie:build`. Check `GET /health` and `/genie/` after deployment.
 
-- `TOKEN_SECRET` — long random string (do not use the dev default).
-- `DB_PATH` — a persistent disk path (the local JSON store is not shared across instances).
-- `GEMINI_API_KEY` (or another provider key).
-- `NODE_ENV=production`; the platform sets `PORT`.
+Production requires a nonblank `TOKEN_SECRET`. The blueprint generates one for new services. Existing services must retain their signing key. Provider keys are optional and Genie uses demo mode without one.
 
-Build step: `npm install && npm run genie:build`. Start step: `npm run start`. Health check: `GET /health`.
+The free blueprint has no persistent disk. For durable storage, mount a disk and set `DB_PATH` to a file on it. Keep a single server instance when using JSON storage.

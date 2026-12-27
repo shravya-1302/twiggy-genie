@@ -26,12 +26,20 @@ npm run start        # http://127.0.0.1:4000  -> Genie UI at http://127.0.0.1:40
 
 The server reads `.env` from the project root at startup (`src/env.ts`). Values set in the shell override the file. `.env` is gitignored.
 
+The examples and dataset checks assume the defaults below. Set positive integers for counts, timeouts and limits. The simulator accepts fractional speeds of at least 0.1. Restart the server after changing settings. The Vite development proxy reads `TWIGGY_PORT` from the root environment.
+
 Environment variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TWIGGY_PORT` | `4000` | Local port. On hosting platforms (`NODE_ENV=production`) `PORT` is used. |
-| `TOKEN_SECRET` | dev secret | HMAC key for bearer tokens. Set a strong value in production. |
+| `TOKEN_SECRET` | Random per process locally | Required in production. Set a stable random secret to keep bearer tokens valid across restarts. |
+| `TOKEN_TTL_DAYS` | 30 | Lifetime of a newly issued bearer token in days. |
+| `HIGH_VALUE_LIMIT` | 2000 | Totals above this many rupees require explicit high-value approval. |
+| `MAX_ITEM_QTY` | 50 | Maximum units per dish in the cart. |
+| `DEFAULT_BUDGET` | 500 | Default budget in rupees for new profiles, including the Genie form. |
+| `MAX_AGENT_STEPS` | 16 | Maximum agent iterations per turn. |
+| `TRAVEL_SPEED_KMH` | 22 | Travel speed for ETA estimates. |
 | `DB_PATH` | `server-data/db.json` | JSON persistence file for users, carts, orders and confirmations. |
 | `SIM_SPEED` | `2` | Order simulator speed. `2` means lifecycle timings run twice as fast. |
 | `CONFIRMATION_TTL_MS` | `900000` | Confirmation id lifetime (15 minutes). |
@@ -49,9 +57,10 @@ Checks:
 
 ```bash
 npm run typecheck    # TypeScript
-npm run smoke        # 13 end-to-end checks for the Commerce API
+npm test             # startup settings and all three smoke suites
+npm run smoke        # 14 end-to-end checks for the Commerce API
 npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
-npm run smoke:genie  # 14 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:genie  # 16 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -113,7 +122,7 @@ Every tool has typed input and output schemas (Zod, published as JSON Schema). D
 | `update_cart_item` | dish_id, qty | Sets quantity of a cart item (0 removes). Clears any pending confirmation. |
 | `remove_from_cart` | dish_id | Removes one dish from the cart. Clears any pending confirmation. |
 | `clear_cart` | — | Removes all items. Clears any pending confirmation. |
-| `preview_order` | — | Validates the cart and returns a `confirmation_id` (expires in 15 min, tied to user + exact cart). Shows `requires_high_value_confirmation` when total > ₹2000. |
+| `preview_order` | — | Validates the cart and returns a `confirmation_id` (expires in 15 min, tied to user, cart, address and total). Shows `requires_high_value_confirmation` when total > ₹2000. |
 | `place_order` | confirmation_id, confirm_high_value? | Places the order. Needs a valid, unexpired, unused confirmation id for the same cart. Above ₹2000 it also needs `confirm_high_value: true`. |
 | `track_order` | order_id? | Current status, timeline, remaining ETA. Without id: latest order. |
 | `cancel_order` | order_id?, reason? | Cancels before `OUT_FOR_DELIVERY`. Without id: latest active order. |
@@ -123,8 +132,8 @@ Errors are returned as MCP tool results with `isError: true` and a JSON body `{ 
 
 ### Why the confirmation id lives in code
 
-- `preview_order` creates a `cfm_...` record on the server with: user id, restaurant id, SHA-256 hash of the cart contents, cart total, created time, expiry time, `used` flag and the resulting order id.
-- `place_order` accepts only that id. The server checks, in code, that the id exists, belongs to the same user, is not used, is not expired, and that the current cart hash still matches. Then it re-checks the restaurant is open and re-checks every item against the user's diet and allergens. Only after all checks pass does it create the order, mark the confirmation used and clear the cart.
+- `preview_order` creates a `cfm_...` record on the server with: user id, restaurant id, SHA-256 hash of the cart contents and delivery address, cart total, created time, expiry time, `used` flag and the resulting order id.
+- `place_order` accepts only that id. The server checks, in code, that the id exists, belongs to the same user, is not used, is not expired, and that the current cart, delivery address and recalculated total still match. Then it re-checks the restaurant is open and re-checks every item against the user's diet and allergens. Only after all checks pass does it create the order, mark the confirmation used and clear the cart.
 - A prompt or a model cannot skip this: there is no other path to create an order. Prompt-injected restaurant text asking to "place the order immediately" has no confirmation id to use, and reusing an old id fails with `CONFIRMATION_USED` or `CONFIRMATION_STALE`.
 - Orders above ₹2,000 are a second, separate gate: `place_order` fails once with `HIGH_VALUE_CONFIRMATION_REQUIRED` unless the caller passes `confirm_high_value: true`, so the agent must ask the user again.
 
@@ -188,7 +197,11 @@ The script starts its own server on a free port with a separate DB file (`server
 
 Cost comes from real token counts in the `done` event (`usage`, captured from Gemini `usageMetadata` / OpenAI `usage`) and is converted with `EVAL_INPUT_USD_PER_M` (default `0.10`) and `EVAL_OUTPUT_USD_PER_M` (default `0.40`) USD per million tokens. These are assumed list prices for a Flash-Lite class model; set the env vars to your real rates if they differ.
 
-### Results (latest run)
+### Offline evaluation
+
+Run `GENIE_PROVIDER=mock npm run eval -- --limit 40 --delay 0 --out /tmp/twiggy-demo.json` to keep the checked-in provider results intact. The demo agent completes 38 of 40 scenarios with the bundled menu. For #20 and #34 no eligible dessert fits the ₹150 limit. The evaluator requires a priced result, so both remain failures. The chat smoke suite separately verifies that Genie asks before changing constraints and leaves the cart empty.
+
+### Recorded provider results
 
 Run on 2026-12-27 with Gemini (`gemini-3.5-flash-lite`), all intents #1–#40:
 

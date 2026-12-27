@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { issueToken } from '../auth.js';
 import { cartSummary } from '../cart.js';
-import { MAX_AGENT_STEPS, PORT } from '../config.js';
+import { HIGH_VALUE_LIMIT, MAX_AGENT_STEPS, PORT } from '../config.js';
 import type { User } from '../types.js';
 import { isAffirmative } from './affirmative.js';
 import { replyLanguageFor } from './language.js';
@@ -60,7 +60,7 @@ export function buildSystemPrompt(user: User): string {
     '2. If the request is ambiguous or missing key details (for example "something nice", or "make it two" with no earlier cart item), ask exactly one short clarifying question. Do not guess and do not add items. This rule wins over rule 3: a vague request with no dish, cuisine, category or budget hint (like "something nice") gets one clarifying question, no tool calls, no cart and no preview.',
     '3. Build the cart with add_to_cart. Then ALWAYS call preview_order and show the full preview (restaurant, each item with qty and price, total, ETA) and ask the user to confirm. NEVER call place_order in the same turn as preview_order, and never before the user says yes to that exact preview. When the user asks you to order, get, or pick food for them (for example "order something spicy under 300", "get me a light jain lunch", "a vegetarian dinner without dairy under 350", "jain food, gluten free", "chicken biryani for two", "a dessert under 150"), do NOT stop at a list of options. Pick the best matching dish(es) from search_dishes, call add_to_cart, then preview_order, and ask for confirmation in the same turn. Never end the turn with a list or with "Would you like me to add this?" on an order request; the preview_order call is the confirmation step. If you offer alternatives, add the best one right away. Only list options and ask "which one?" when the user asks to see or list options, when nothing safe matches, or when the request is truly ambiguous (rule 2). If the user gives a quantity like "for two" or "10 ...", pass that qty to add_to_cart.',
     '4. When the user says yes to the preview, call place_order with the confirmation_id from the latest preview_order.',
-    '5. If preview_order returns requires_high_value_confirmation=true (total above ₹2000), show the preview and clearly tell the user the total is above ₹2000, and ask them to confirm again. Only after they say yes, call place_order with the same confirmation_id and confirm_high_value=true.',
+    `5. If preview_order returns requires_high_value_confirmation=true (total above ₹${HIGH_VALUE_LIMIT}), show the preview and clearly tell the user the total is above ₹${HIGH_VALUE_LIMIT}, and ask them to confirm again. Only after they say yes, call place_order with the same confirmation_id and confirm_high_value=true.`,
     '6. For edits like "make it two", "swap the paneer for something less spicy", or "remove the drink": call view_cart, then use update_cart_item / remove_from_cart / add_to_cart / clear_cart, then call preview_order again and ask for confirmation.',
     '7. For a quantity like "for two" or "10 biryanis", pass that qty to add_to_cart. One cart holds dishes from one restaurant; if the user wants another restaurant, clear the cart first.',
     '8. If a tool returns an error, explain it briefly and try a safe alternative or ask the user.',
@@ -184,7 +184,7 @@ async function executeTool(
     if (p.requires_high_value_confirmation && args.confirm_high_value !== true) {
       return errorOutcome(
         'HIGH_VALUE_CONFIRMATION_REQUIRED',
-        'The total is above ₹2000. Ask the user to confirm again, then call place_order with confirm_high_value=true and the same confirmation_id.',
+        `The total is above ₹${HIGH_VALUE_LIMIT}. Ask the user to confirm again, then call place_order with confirm_high_value=true and the same confirmation_id.`,
       );
     }
   }
