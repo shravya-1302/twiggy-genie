@@ -30,7 +30,7 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
   REST client ─▶ │  /api/*  REST routes (src/app.ts)                    │
                  │     │                                                │
                  │     ▼                                                │
-                 │  store.ts  →  server-data/db.json                    │
+                 │  store.ts  →  Neon PostgreSQL / JSON file                    │
                  │  data.ts   ←  dataset/*.json (read-only, in memory)  │
                  └──────────────────────────────────────────────────────┘
                         │
@@ -46,7 +46,7 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
 | `src/env.ts` | Loads `.env` from the project root without extra dependencies. |
 | `src/types.ts` | Shared data types: `User`, `Restaurant`, `Dish`, `Cart`, `Order`, `Confirmation`. |
 | `src/data.ts` | Loads `dataset/restaurants.json` and `dataset/dishes.json`, builds lookup maps, computes ETA. |
-| `src/store.ts` | In-memory DB with debounced atomic JSON writes (`tmp` file + rename). IDs for users, orders, confirmations. |
+| `src/store.ts` | In-memory state backed by Neon PostgreSQL when `DATABASE_URL` is set, otherwise atomic JSON file writes. Debounced saves and IDs for users, orders and confirmations. |
 | `src/auth.ts` | bcrypt password hashes, HMAC-SHA256 bearer tokens (30 days), `requireAuth` middleware. |
 | `src/rules.ts` | Diet and allergen rules. Normalizes aliases. `assertDishAllowed` throws on any conflict. |
 | `src/catalog.ts` | Restaurant, dish and menu search with filters, ETA, semantic fallback and vector index. |
@@ -87,7 +87,7 @@ Order        id (ord_0001), user_id, restaurant_id, restaurant_name,
 
 - **One cart per user**, **one restaurant per cart**. A second restaurant requires `clear_cart`.
 - **One order belongs to one user.** Every read and write filters by the token user; another user's order id returns `ORDER_NOT_FOUND`.
-- `server-data/db.json` holds users, carts, orders and confirmations. Writes are debounced 75 ms and atomic. The dataset is read-only and never modified. The smoke and eval scripts each set `DB_PATH` to their own file in `server-data/`, so running them never changes the app data.
+- Neon PostgreSQL stores users, carts, orders, confirmations and counters in one JSONB snapshot (`twiggy_state`, row id 1) when `DATABASE_URL` is set. Otherwise `server-data/db.json` is used with atomic file replacement. Writes are debounced 75 ms; PostgreSQL writes are serialized within the process. The dataset is read-only and never modified. The smoke and eval scripts each set `DB_PATH` to their own file in `server-data/`, so running them never changes the app data.
 - Old local users with legacy scrypt hashes cannot log in; new accounts use bcrypt.
 
 ## Auth
@@ -152,7 +152,7 @@ The dataset's 9 closed restaurants and 8 restaurants with injected descriptions 
 ## Genie agent
 
 - **Real MCP client.** Each chat turn opens a `StreamableHTTPClientTransport` to `/mcp` with a fresh token for the signed-in user, calls `tools/list` at run time, and converts the JSON schemas to provider function declarations. A new MCP tool appears in Genie without UI changes.
-- **Loop.** Up to 12 model steps per turn. The model can stream text, call tools, see the JSON result, and continue. Usage from each step is summed and sent in the `done` event.
+- **Loop.** Up to 16 model steps per turn by default. The model can stream text, call tools, see the JSON result, and continue. Usage from each step is summed and sent in the `done` event.
 - **Conversations.** Stored in memory (max 200), keyed by `conversation_id`, owned by one user. History keeps user, assistant and tool messages.
 - **SSE events:** `meta`, `token`, `tool_start`, `tool_end`, `cart`, `order`, `error`, `done`.
 - **Ask vs act.** The prompt asks one clarifying question for vague requests ("something nice") and acts on clear order requests (search → add → preview in the same turn). For missing dishes or categories in the user's city, it names the gap and previews the closest safe substitute. It never substitutes for a diet or allergen conflict.
@@ -199,7 +199,7 @@ Metrics are reported in the README and saved to `eval-results.json`. Intents tha
 
 ## Trade-offs and limits
 
-- **JSON store, not a database.** Simple, zero setup, easy to inspect. It assumes one process; two servers would not share state. A Postgres or Mongo adapter would replace `src/store.ts`.
+- **Single-process snapshot storage.** Neon PostgreSQL provides durable storage across Render restarts; local JSON remains available for development. The in-memory state and whole-snapshot writes assume one active writer, not multiple replicas. If startup loading fails, writes are disabled to protect existing data; subsequent write failures are logged and new changes may be lost. A normalized relational schema and transactional writes are future improvements.
 - **Tokens are stateless HMAC, not sessions.** Logout only clears the browser token. A compromised token lives until expiry (30 days) unless `TOKEN_SECRET` changes.
 - **Conversations are in memory.** A restart clears chat history; carts, orders and users persist.
 - **Demo dessert search.** The demo calls `search_dishes` with the MCP `query` field across local menus. If there is no exact dessert match, it searches once for snacks with the same filters. It previews a labeled alternative only for an empty cart and waits for confirmation. With no match it asks before changing constraints.
@@ -209,7 +209,7 @@ Metrics are reported in the README and saved to `eval-results.json`. Intents tha
 
 ## Runtime configuration
 
-`src/config.ts` reads server settings once at startup. The same quantity cap applies in the cart and MCP schemas. Checkout, MCP descriptions and both agent modes use the same high-value threshold. Amounts in the examples assume the defaults. The signup form reads the default budget and city from `GET /api/meta`. A missing local signing key creates a fresh key each time the server starts.
+`src/config.ts` reads server settings once at startup. The same quantity cap applies in the cart and MCP schemas. Checkout, MCP descriptions and both agent modes use the same high-value threshold. Amounts in the examples assume the defaults. The signup form reads the default budget and city from `GET /api/meta`. Backend defaults for omitted profile fields are Bengaluru, ₹500, `nonveg` (all diet categories allowed), and no listed allergens. Explicit preferences override these values; the README's vegetarian/peanut example is an evaluation profile. A missing local signing key creates a fresh key each time the server starts.
 
 ## Deployment
 
@@ -219,4 +219,4 @@ The Render blueprint runs `npm ci --include=dev` and `npm start` with the commit
 
 Production requires a nonblank `TOKEN_SECRET`. The blueprint generates one for new services. Existing services must retain their signing key. Provider keys are optional and Genie uses demo mode without one.
 
-The free blueprint has no persistent disk. For durable storage, mount a disk and set `DB_PATH` to a file on it. Keep a single server instance when using JSON storage.
+The free blueprint has no persistent disk. The deployed service uses Neon PostgreSQL via the secret `DATABASE_URL` environment variable. The table `twiggy_state` is created automatically at startup. Check `/health` for `store` and `db_connected`, and logs for successful PostgreSQL loading. Without `DATABASE_URL`, local JSON is used; keep a single active server instance in either mode. Never commit database credentials.
