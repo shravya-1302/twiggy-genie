@@ -1,0 +1,22 @@
+# Render Blueprint: one free Node web service for Twiggy Commerce API + MCP + Genie UI.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TOKEN_SECRET
+        generateValue: true
+      # Optional: set one in the Render dashboard (Environment tab) for the full LLM agent.
+      # Without a key, Genie runs in rule-based Demo mode and all MCP tools still work.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
