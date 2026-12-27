@@ -8,6 +8,8 @@ Twiggy is a food delivery app in 6 Indian cities. This repo has three pieces:
 
 Everything runs from one Node process (Express + TypeScript + official MCP TypeScript SDK) plus the built React UI.
 
+Live demo (Render free tier): **https://twiggy-genie-x9g8.onrender.com/genie/** — MCP endpoint: `https://twiggy-genie-x9g8.onrender.com/mcp`. The free instance sleeps after 15 minutes idle, so the first request can take 30–60 seconds to wake up, and its disk is reset on restart.
+
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the system design, module map, confirmation flow, guardrails and trade-offs.
 
 ![Twiggy Genie](docs/screenshots/genie-order.png)
