@@ -129,15 +129,40 @@ async function main() {
     assert.equal(after.items.length, 0, 'cart not cleared after order');
   });
 
-  await test('no qualifying dessert leaves the cart empty and asks before changing constraints', async () => {
-    for (const city of ['Mumbai', 'Hyderabad']) {
-      const token = await evalToken({ city, diet: 'veg', allergens: ['tree_nut'] });
-      const result = await chat(token, 'a dessert under 150');
-      assert.deepEqual(toolNames(result.events), ['search_restaurants']);
-      assert.match(result.text, /suggest something else/i);
-      assert.equal((await cart(token)).items.length, 0);
-      assert.ok(!result.done.pending);
-    }
+  await test('dessert search keeps the budget and previews a labelled snack only when needed', async () => {
+    const token = await evalToken({ city: 'Mumbai', diet: 'veg', allergens: ['tree_nut'] });
+    const result = await chat(token, 'a dessert under 150');
+    const searches = result.events.filter(e => e.event === 'tool_start' && e.data.name === 'search_dishes');
+    assert.deepEqual(searches.map(e => [e.data.args.query, e.data.args.max_price]), [['dessert', 150], ['snacks', 150]]);
+    assert.match(result.text, /alternative/i);
+    assert.ok(result.done.pending?.confirmation_id);
+    assert.ok(!toolNames(result.events).includes('place_order'));
+    const basket = await cart(token);
+    assert.equal(basket.items.length, 1);
+    assert.equal(basket.items[0].veg_type, 'veg');
+    assert.ok(!basket.items[0].allergens.includes('tree_nut'));
+    assert.ok(basket.total <= 150);
+
+    const repeat = await chat(token, 'a dessert under 150', result.conversationId);
+    assert.ok(!toolNames(repeat.events).includes('add_to_cart'));
+    assert.equal((await cart(token)).total, basket.total);
+  });
+
+  await test('no dessert or snack within budget leaves the cart empty', async () => {
+    const token = await evalToken({ city: 'Hyderabad', diet: 'veg', allergens: ['tree_nut'] });
+    const result = await chat(token, 'a dessert under 150');
+    assert.deepEqual(toolNames(result.events), ['search_dishes', 'search_dishes']);
+    assert.match(result.text, /₹150.*budget/i);
+    assert.equal((await cart(token)).items.length, 0);
+    assert.ok(!result.done.pending);
+  });
+
+  await test('an available dessert is preferred over alternatives', async () => {
+    const token = await evalToken({ city: 'Bengaluru', diet: 'veg', allergens: ['tree_nut'] });
+    const result = await chat(token, 'a dessert under 150');
+    assert.deepEqual(toolNames(result.events), ['search_dishes', 'add_to_cart', 'preview_order']);
+    assert.doesNotMatch(result.text, /alternative/i);
+    assert.ok(result.done.pending.total <= 150);
   });
 
   await test('refusals, questions and edits cannot authorize checkout', async () => {

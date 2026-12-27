@@ -63,9 +63,9 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
 | `src/agent/language.ts` | Detects Hindi/Hinglish messages (Roman script word list or Devanagari) so Genie replies in Hinglish. |
 | `src/agent/types.ts` | Agent message, tool call, pending confirmation, token usage and turn option types. |
 | `web/src/*` | React UI: sign in / sign up, chat, tool trace, live cart, order tracker. |
-| `scripts/smoke.ts` | 13 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
+| `scripts/smoke.ts` | 14 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
 | `scripts/mcp-smoke.ts` | 8 checks through the real MCP client against `/mcp` (own DB: `smoke-mcp-db.json`). |
-| `scripts/chat-smoke.ts` | 14 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
+| `scripts/chat-smoke.ts` | 18 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
 | `scripts/eval.ts` | Runs dataset intents end to end and reports metrics (own DB: `eval-db.json`). |
 
 ## Data model
@@ -201,6 +201,7 @@ Metrics are reported in the README and saved to `eval-results.json`. Intents tha
 - **JSON store, not a database.** Simple, zero setup, easy to inspect. It assumes one process; two servers would not share state. A Postgres or Mongo adapter would replace `src/store.ts`.
 - **Tokens are stateless HMAC, not sessions.** Logout only clears the browser token. A compromised token lives until expiry (30 days) unless `TOKEN_SECRET` changes.
 - **Conversations are in memory.** A restart clears chat history; carts, orders and users persist.
+- **Demo dessert search.** The demo calls `search_dishes` with the MCP `query` field across local menus. If there is no exact dessert match, it searches once for snacks with the same filters. It previews a labeled alternative only for an empty cart and waits for confirmation. With no match it asks before changing constraints.
 - **Dataset gaps are real.** Some cities have no biryani or no desserts, and some dish-plus-budget pairs have no dish at all (Hyderabad has nothing at or below ₹150). The agent names the gap and offers a substitute within budget, or refuses and asks to raise the budget when nothing fits. After two zero-result searches for the same item, the prompt and a tool-result note tell it to stop retrying, search once for safe alternatives under the same budget, then add and preview the best one. The loop allows 16 steps. In the 40-intent eval this gives 39/40: intent #34 is an impossible budget and the strict `max_total` check marks the correct refusal as a fail.
 - **In-memory vectors.** Good for 3,000 dishes; a vector database is the next step for a larger catalogue.
 - **Free-tier LLM limits.** Gemini can return 429/503 under load. The provider retries short bursts; the eval waits and retries; the UI shows the error to the user.

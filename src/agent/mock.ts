@@ -18,7 +18,6 @@ const FOOD_WORDS = [
 const highValueLabel = HIGH_VALUE_LIMIT.toLocaleString('en-IN');
 
 const CATEGORY_MAP: Record<string, string> = {
-  dessert: 'Desserts',
   chinese: 'Chinese',
   'south indian': 'South Indian',
   'north indian': 'North Indian',
@@ -299,6 +298,8 @@ export function mockTurn(opts: {
   const triedDishIds = new Set(calls.filter((c) => c.name === 'add_to_cart').map((c) => String(c.args?.dish_id)));
   const last = calls[calls.length - 1];
   const searchDishCall = [...calls].reverse().find((c) => c.name === 'search_dishes');
+  const dessertSearch = calls.find((c) => c.name === 'search_dishes' && /\b(desserts?|sweets?)\b/i.test(c.args.query));
+  const snackFallback = dessertSearch && searchDishCall !== dessertSearch;
   const menuCall = [...calls].reverse().find((c) => c.name === 'get_menu');
   const cart = calls.find((c) => c.name === 'view_cart' && c.ok)?.data;
   const swapMode = !!cart && /(swap|replace|change|switch|instead|less spicy|more spicy|badal|badlo|hatao|hata|nikal|kam\s+teekh|zyada\s+teekh)/i.test(lower);
@@ -343,7 +344,7 @@ export function mockTurn(opts: {
     if (!parsed.q && !parsed.category && !parsed.restaurantQuery) {
       const keywords = ['non veg', 'non-veg', 'nonveg', 'veg', 'starter', 'starters', 'appetizer', 'appetizers', 'snack', 'snacks', 'dessert', 'desserts', 'sweet', 'sweets', 'seafood']
         .filter((k) => new RegExp(`\\b${k}\\b`, 'i').test(lower));
-      if (keywords.length) return call('search_dishes', { q: keywords.join(' '), limit: 10 });
+      if (keywords.length) return call('search_dishes', buildDishSearchArgs(parsed, keywords.join(' ')));
     }
     const dietOnly = /\b(?:jain|vegetarian|veg|gluten free|eggless)\b/.test(lower);
     if (!hasCriteria && !dietOnly) {
@@ -452,6 +453,18 @@ export function mockTurn(opts: {
         );
       }
       const dishes: any[] = last.data?.dishes ?? [];
+      // Search one other category at most, keeping the profile, ETA and budget.
+      if (dessertSearch && (!dishes.length || last.data.applied?.match === 'similar')) {
+        if (last === dessertSearch) {
+          const query = last.args.query.replace(/\b(desserts?|sweets?)\b/g, 'snacks');
+          return call('search_dishes', { ...last.args, query });
+        }
+        const budget = parsed.maxPrice === undefined ? '' : ` (₹${parsed.maxPrice})`;
+        return say(
+          `I couldn't find a dessert or snack in ${user.city} within your limits${budget}. Would you like to try another budget or category?`,
+          `${user.city} mein aapki limits${budget} mein dessert ya snack nahi mila. Budget ya category badlein?`,
+        );
+      }
       if (!dishes.length) {
         const what = parsed.q ?? 'matching';
         const lowEta = parsed.maxEta !== undefined ? ` within ${parsed.maxEta} minutes` : '';
@@ -460,6 +473,7 @@ export function mockTurn(opts: {
           `Aapke budget aur conditions mein koi safe ${what} option nahi mila. Budget thoda badhaun ya dusri cuisine try karun?`,
         );
       }
+      if (snackFallback) return call('view_cart');
       const pick = dishes.find((d) => !triedDishIds.has(d.id)) ?? dishes[0];
       return call('add_to_cart', { dish_id: pick.id, qty: parsed.qty ?? 1 });
     }
@@ -520,6 +534,13 @@ export function mockTurn(opts: {
 
     case 'view_cart': {
       const items: any[] = cart?.items ?? [];
+      if (snackFallback) {
+        if (items.length) return say(
+          'No matching dessert. Your cart is unchanged. Would you like to see snack alternatives?',
+          'Dessert nahi mila. Cart mein koi badlav nahi kiya. Snacks dikhaun?',
+        );
+        return call('add_to_cart', { dish_id: searchDishCall?.data.dishes[0].id, qty: parsed.qty ?? 1 });
+      }
       if (parsed.wantsTwo) {
         if (!items.length) return say('Your cart is empty. What would you like two of?', 'Cart khali hai. Kya order karna hai?');
         return call('update_cart_item', { dish_id: items[0].dish_id, qty: 2 });
@@ -555,6 +576,12 @@ export function mockTurn(opts: {
             ? `Ye aapka ${usual.restaurant.name} wala usual order hai.\n`
             : `This is your usual from ${usual.restaurant.name}.\n`
           : '';
+      if (snackFallback || searchDishCall?.data?.applied?.match === 'similar') {
+        const requested = (dessertSearch ?? searchDishCall)?.args.query;
+        return answer((hinglish
+          ? `${requested} ka exact match nahi mila. Ye ek alternative hai.\n`
+          : `No exact match for ${requested} within your limits. Here's an alternative.\n`) + previewText(last.data, lang));
+      }
       return answer(prefix + previewText(last.data, lang));
     }
 
@@ -579,10 +606,10 @@ export function mockTurn(opts: {
   }
 }
 
-function buildDishSearchArgs(parsed: Parsed): Record<string, unknown> {
+function buildDishSearchArgs(parsed: Parsed, query = parsed.q): Record<string, unknown> {
   const args: Record<string, unknown> = { limit: 10 };
-  if (parsed.q) args.q = parsed.q;
-  if (parsed.maxPrice !== undefined) args.max_price = parsed.maxPrice;
+  if (query) args.query = query;
+  if (parsed.maxPrice !== undefined) args.max_price = parsed.maxPrice / Math.max(1, parsed.qty ?? 1);
   if (parsed.maxEta !== undefined) args.max_eta = parsed.maxEta;
   if (parsed.spicy) args.min_spice = 3;
   return args;

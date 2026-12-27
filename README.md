@@ -60,7 +60,7 @@ npm run typecheck    # TypeScript
 npm test             # startup settings and all three smoke suites
 npm run smoke        # 14 end-to-end checks for the Commerce API
 npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
-npm run smoke:genie  # 16 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:genie  # 18 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -199,7 +199,7 @@ Cost comes from real token counts in the `done` event (`usage`, captured from Ge
 
 ### Offline evaluation
 
-Run `GENIE_PROVIDER=mock npm run eval -- --limit 40 --delay 0 --out /tmp/twiggy-demo.json` to keep the checked-in provider results intact. The demo agent completes 38 of 40 scenarios with the bundled menu. For #20 and #34 no eligible dessert fits the ₹150 limit. The evaluator requires a priced result, so both remain failures. The chat smoke suite separately verifies that Genie asks before changing constraints and leaves the cart empty.
+Run `GENIE_PROVIDER=mock npm run eval -- --limit 40 --delay 0 --out /tmp/twiggy-demo.json` to keep the checked-in provider results intact. The demo agent completes 39 of 40 scenarios. Mumbai (#20) has no matching dessert, so Genie previews a clearly labeled snack alternative within ₹150 and waits for confirmation. Hyderabad (#34) has no eligible dish within ₹150. Genie leaves the cart empty and asks about changing the budget or category. This still fails the evaluator's strict requirement for a priced result.
 
 ### Recorded provider results
 
