@@ -47,7 +47,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
   const [diet, setDiet] = useState<Diet>('veg');
   const [allergens, setAllergens] = useState<string[]>(['peanut']);
   const [city, setCity] = useState('');
-  const [budget, setBudget] = useState(300);
+  const [budget, setBudget] = useState('');
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +61,8 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
         if (cancelled || !data) return;
         const cities: string[] = data.cities ?? [];
         setMeta({ cities, allergens: data.allergens ?? [] });
-        setCity((prev) => prev || (cities[0] ?? ''));
+        setCity((prev) => prev || data.default_city || cities[0] || '');
+        setBudget((prev) => prev || String(data.default_budget ?? ''));
       })
       .catch(() => undefined);
     return () => {
@@ -118,7 +119,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
         diet,
         allergens,
         city: city || undefined,
-        budget: Number(budget) || 500,
+        budget: budget === '' ? undefined : Number(budget),
         address: address.trim() || undefined,
       });
       onAuthed(data.token, data.user);
@@ -132,7 +133,7 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
         diet,
         allergens,
         city: city || undefined,
-        budget: Number(budget) || 300,
+        budget: budget === '' ? undefined : Number(budget),
       });
       const me = await fetch('/api/me', { headers: { Authorization: `Bearer ${data.token}` } });
       const meData = await me.json();
@@ -314,10 +315,9 @@ export default function AuthScreen({ onAuthed }: { onAuthed: (token: string, use
                 <input
                   id="auth-budget"
                   type="number"
-                  min={50}
-                  max={5000}
+                  min={0}
                   value={budget}
-                  onChange={(e) => setBudget(Number(e.target.value))}
+                  onChange={(e) => setBudget(e.target.value)}
                 />
               </div>
             </div>

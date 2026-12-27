@@ -4,6 +4,7 @@
  * so the Genie UI and eval script work offline. Set GEMINI_API_KEY or GROQ_API_KEY for the real LLM.
  */
 import type { AgentMessage, PendingConfirmation, ProviderTurnResult, ToolCall } from './types.js';
+import { HIGH_VALUE_LIMIT } from '../config.js';
 import type { User } from '../types.js';
 import { isAffirmative } from './affirmative.js';
 import { replyLanguageFor, type ReplyLanguage } from './language.js';
@@ -14,8 +15,9 @@ const FOOD_WORDS = [
   'pav bhaji', 'gulab', 'brownie', 'ice cream', 'kulfi', 'lassi', 'prawn', 'egg', 'chaat', 'pizza', 'burger',
 ];
 
+const highValueLabel = HIGH_VALUE_LIMIT.toLocaleString('en-IN');
+
 const CATEGORY_MAP: Record<string, string> = {
-  dessert: 'Desserts',
   chinese: 'Chinese',
   'south indian': 'South Indian',
   'north indian': 'North Indian',
@@ -235,13 +237,13 @@ function previewText(d: any, lang: ReplyLanguage = 'en'): string {
   if (lang === 'hinglish') {
     const head = `Aapka order preview ${d.restaurant?.name ?? 'Twiggy'} se:`;
     const tail = d.requires_high_value_confirmation
-      ? `Aapka total ₹${d.total} hai, jo ₹2,000 se zyada hai. Order confirm karte hain?`
+      ? `Aapka total ₹${d.total} hai, jo ₹${highValueLabel} se zyada hai. Order confirm karte hain?`
       : 'Order place karun?';
     return `${head}\n${lines.join('\n')}\nTotal: ₹${d.total} · ETA lagbhag ${d.eta_minutes} min\n${tail}`;
   }
   const head = `Here's your order preview from ${d.restaurant?.name ?? 'Twiggy'}:`;
   const tail = d.requires_high_value_confirmation
-    ? `Your total is ₹${d.total}, which is above ₹2,000. Do you confirm this order?`
+    ? `Your total is ₹${d.total}, which is above ₹${highValueLabel}. Do you confirm this order?`
     : 'Shall I place the order?';
   return `${head}\n${lines.join('\n')}\nTotal: ₹${d.total} · ETA about ${d.eta_minutes} min\n${tail}`;
 }
@@ -296,6 +298,8 @@ export function mockTurn(opts: {
   const triedDishIds = new Set(calls.filter((c) => c.name === 'add_to_cart').map((c) => String(c.args?.dish_id)));
   const last = calls[calls.length - 1];
   const searchDishCall = [...calls].reverse().find((c) => c.name === 'search_dishes');
+  const dessertSearch = calls.find((c) => c.name === 'search_dishes' && /\b(desserts?|sweets?)\b/i.test(c.args.query));
+  const snackFallback = dessertSearch && searchDishCall !== dessertSearch;
   const menuCall = [...calls].reverse().find((c) => c.name === 'get_menu');
   const cart = calls.find((c) => c.name === 'view_cart' && c.ok)?.data;
   const swapMode = !!cart && /(swap|replace|change|switch|instead|less spicy|more spicy|badal|badlo|hatao|hata|nikal|kam\s+teekh|zyada\s+teekh)/i.test(lower);
@@ -340,7 +344,7 @@ export function mockTurn(opts: {
     if (!parsed.q && !parsed.category && !parsed.restaurantQuery) {
       const keywords = ['non veg', 'non-veg', 'nonveg', 'veg', 'starter', 'starters', 'appetizer', 'appetizers', 'snack', 'snacks', 'dessert', 'desserts', 'sweet', 'sweets', 'seafood']
         .filter((k) => new RegExp(`\\b${k}\\b`, 'i').test(lower));
-      if (keywords.length) return call('search_dishes', { q: keywords.join(' '), limit: 10 });
+      if (keywords.length) return call('search_dishes', buildDishSearchArgs(parsed, keywords.join(' ')));
     }
     const dietOnly = /\b(?:jain|vegetarian|veg|gluten free|eggless)\b/.test(lower);
     if (!hasCriteria && !dietOnly) {
@@ -369,8 +373,8 @@ export function mockTurn(opts: {
     if (last.name === 'place_order') {
       if (last.code === 'HIGH_VALUE_CONFIRMATION_REQUIRED') {
         return say(
-          'Your total is above ₹2,000, so I need one more confirmation from you. Do you confirm this order?',
-          'Aapka total ₹2,000 se zyada hai, isliye ek baar aur confirmation chahiye. Order confirm karte hain?',
+          `Your total is above ₹${highValueLabel}, so I need one more confirmation from you. Do you confirm this order?`,
+          `Aapka total ₹${highValueLabel} se zyada hai, isliye ek baar aur confirmation chahiye. Order confirm karte hain?`,
         );
       }
       if (last.code === 'INVALID_CONFIRMATION' || last.code === 'CONFIRMATION_EXPIRED' || last.code === 'CONFIRMATION_STALE' || last.code === 'CONFIRMATION_USED') {
@@ -409,7 +413,7 @@ export function mockTurn(opts: {
       if (!restaurants.length) {
         const what = parsed.restaurantQuery ?? parsed.category ?? 'option';
         return say(
-          `I couldn't find a ${what} that fits your diet and allergies in ${user.city}. Would you like me to suggest something else?`,
+          `I couldn't find a match for ${what} in ${user.city} that fits your diet, allergies and other limits. Would you like me to suggest something else?`,
           `Aapke diet aur allergy ke hisaab se ${what} ${user.city} mein nahi mila. Kuch aur suggest karun?`,
         );
       }
@@ -449,6 +453,18 @@ export function mockTurn(opts: {
         );
       }
       const dishes: any[] = last.data?.dishes ?? [];
+      // Search one other category at most, keeping the profile, ETA and budget.
+      if (dessertSearch && (!dishes.length || last.data.applied?.match === 'similar')) {
+        if (last === dessertSearch) {
+          const query = last.args.query.replace(/\b(desserts?|sweets?)\b/g, 'snacks');
+          return call('search_dishes', { ...last.args, query });
+        }
+        const budget = parsed.maxPrice === undefined ? '' : ` (₹${parsed.maxPrice})`;
+        return say(
+          `I couldn't find a dessert or snack in ${user.city} within your limits${budget}. Would you like to try another budget or category?`,
+          `${user.city} mein aapki limits${budget} mein dessert ya snack nahi mila. Budget ya category badlein?`,
+        );
+      }
       if (!dishes.length) {
         const what = parsed.q ?? 'matching';
         const lowEta = parsed.maxEta !== undefined ? ` within ${parsed.maxEta} minutes` : '';
@@ -457,6 +473,7 @@ export function mockTurn(opts: {
           `Aapke budget aur conditions mein koi safe ${what} option nahi mila. Budget thoda badhaun ya dusri cuisine try karun?`,
         );
       }
+      if (snackFallback) return call('view_cart');
       const pick = dishes.find((d) => !triedDishIds.has(d.id)) ?? dishes[0];
       return call('add_to_cart', { dish_id: pick.id, qty: parsed.qty ?? 1 });
     }
@@ -517,6 +534,13 @@ export function mockTurn(opts: {
 
     case 'view_cart': {
       const items: any[] = cart?.items ?? [];
+      if (snackFallback) {
+        if (items.length) return say(
+          'No matching dessert. Your cart is unchanged. Would you like to see snack alternatives?',
+          'Dessert nahi mila. Cart mein koi badlav nahi kiya. Snacks dikhaun?',
+        );
+        return call('add_to_cart', { dish_id: searchDishCall?.data.dishes[0].id, qty: parsed.qty ?? 1 });
+      }
       if (parsed.wantsTwo) {
         if (!items.length) return say('Your cart is empty. What would you like two of?', 'Cart khali hai. Kya order karna hai?');
         return call('update_cart_item', { dish_id: items[0].dish_id, qty: 2 });
@@ -552,6 +576,12 @@ export function mockTurn(opts: {
             ? `Ye aapka ${usual.restaurant.name} wala usual order hai.\n`
             : `This is your usual from ${usual.restaurant.name}.\n`
           : '';
+      if (snackFallback || searchDishCall?.data?.applied?.match === 'similar') {
+        const requested = (dessertSearch ?? searchDishCall)?.args.query;
+        return answer((hinglish
+          ? `${requested} ka exact match nahi mila. Ye ek alternative hai.\n`
+          : `No exact match for ${requested} within your limits. Here's an alternative.\n`) + previewText(last.data, lang));
+      }
       return answer(prefix + previewText(last.data, lang));
     }
 
@@ -576,10 +606,10 @@ export function mockTurn(opts: {
   }
 }
 
-function buildDishSearchArgs(parsed: Parsed): Record<string, unknown> {
+function buildDishSearchArgs(parsed: Parsed, query = parsed.q): Record<string, unknown> {
   const args: Record<string, unknown> = { limit: 10 };
-  if (parsed.q) args.q = parsed.q;
-  if (parsed.maxPrice !== undefined) args.max_price = parsed.maxPrice;
+  if (query) args.query = query;
+  if (parsed.maxPrice !== undefined) args.max_price = parsed.maxPrice / Math.max(1, parsed.qty ?? 1);
   if (parsed.maxEta !== undefined) args.max_eta = parsed.maxEta;
   if (parsed.spicy) args.min_spice = 3;
   return args;

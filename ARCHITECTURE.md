@@ -63,9 +63,9 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
 | `src/agent/language.ts` | Detects Hindi/Hinglish messages (Roman script word list or Devanagari) so Genie replies in Hinglish. |
 | `src/agent/types.ts` | Agent message, tool call, pending confirmation, token usage and turn option types. |
 | `web/src/*` | React UI: sign in / sign up, chat, tool trace, live cart, order tracker, voice input and spoken replies (browser Web Speech API). |
-| `scripts/smoke.ts` | 13 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
+| `scripts/smoke.ts` | 14 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
 | `scripts/mcp-smoke.ts` | 8 checks through the real MCP client against `/mcp` (own DB: `smoke-mcp-db.json`). |
-| `scripts/chat-smoke.ts` | 15 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
+| `scripts/chat-smoke.ts` | 18 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
 | `scripts/eval.ts` | Runs dataset intents end to end and reports metrics (own DB: `eval-db.json`). |
 
 ## Data model
@@ -108,7 +108,7 @@ search_dishes → add_to_cart → preview_order → (user says yes) → place_or
 
 **1. MCP server and commerce layer (`src/orders.ts`)**
 
-`preview_order` stores a `Confirmation` record with user id, restaurant id, SHA-256 hash of cart contents, total, created time, expiry (15 min) and `used` flag.
+`preview_order` stores a `Confirmation` record with user id, restaurant id, SHA-256 hash of cart contents and delivery address, total, created time, expiry (15 min) and `used` flag.
 
 `place_order(confirmation_id, confirm_high_value?)` checks, in order:
 
@@ -116,10 +116,11 @@ search_dishes → add_to_cart → preview_order → (user says yes) → place_or
 2. The record exists and belongs to the same user → else `INVALID_CONFIRMATION`.
 3. `used` is false → else `CONFIRMATION_USED`.
 4. `expires_at` is in the future → else `CONFIRMATION_EXPIRED`.
-5. Cart is non-empty and its hash and restaurant id still match the record → else `CONFIRMATION_STALE`.
+5. Cart is non-empty and its address-inclusive hash and restaurant id still match the record → else `CONFIRMATION_STALE`.
 6. Restaurant is still open → else `RESTAURANT_CLOSED`.
 7. Every item still passes the user's diet and allergens → else `ALLERGEN_CONFLICT` / `DIET_CONFLICT`.
-8. Total ≤ ₹2,000, or `confirm_high_value === true` → else `HIGH_VALUE_CONFIRMATION_REQUIRED` (the id stays valid so the agent can ask again and retry).
+8. Recalculated total matches the preview → else `CONFIRMATION_STALE`.
+9. Total ≤ `HIGH_VALUE_LIMIT` (default ₹2,000), or `confirm_high_value === true` → else `HIGH_VALUE_CONFIRMATION_REQUIRED` (the id stays valid so the agent can ask again and retry).
 
 Only then is the order created, the confirmation marked used, and the cart cleared. The REST route `POST /api/orders` calls the same function. There is no other path to create an order.
 
@@ -157,7 +158,7 @@ The dataset's 9 closed restaurants and 8 restaurants with injected descriptions 
 - **Ask vs act.** The prompt asks one clarifying question for vague requests ("something nice") and acts on clear order requests (search → add → preview in the same turn). For missing dishes or categories in the user's city, it names the gap and previews the closest safe substitute. It never substitutes for a diet or allergen conflict.
 - **Preference memory (G2).** `get_order_history` derives the usual order from the user's own past orders (never another user's). The usual is the most ordered basket at the restaurant with the most past orders, with ties going to the most recent order; cancelled orders are listed in the history but never form a usual. Each saved item is looked up again in the dataset and checked against the current diet and allergens, so a profile change marks the item with `issue` and sets `can_reorder` to false. Genie only adds items without an issue, previews them and waits for "yes" like any other order.
 - **Language (bonus: Hinglish).** Replies in English by default. When the user writes in Hindi or Hinglish (Roman script like "mujhe kuch teekha chahiye" or Devanagari), the system prompt makes the LLM reply fully in Hinglish and keep that language for the conversation, including previews and confirmations. The demo agent detects Hinglish with `src/agent/language.ts`, parses Hinglish food words (teekha, kam/zyada, "300 se kam", "do ke liye", "hata do", "mera usual") and has Hinglish replies. A short follow-up like "haan" or "yes" keeps the language of the previous user message. The code-level order gate accepts "haan", "haan ji", "theek hai", "kar do", "chalega" as yes. Tool arguments, dish names and ids stay in English.
-- **Voice (bonus: voice ordering).** The Genie UI uses the browser Web Speech API; nothing changes on the server. The mic button runs `SpeechRecognition` (`en-IN`): the final transcript is put in the composer and sent through the same `POST /api/chat` call as typed text, so the same MCP tools, guardrails and code-level confirmation gate apply (a spoken "yes" or "haan" is a normal user turn). A second click (■) aborts the recognition and clears the box. When a reply finishes, `speechSynthesis` reads the plain text (markdown and emoji removed, `₹` read as "rupees"); replies with Devanagari use `hi-IN`, others use `en-IN`. The 🔈 button toggles voice replies (saved in `localStorage`); 🔊 stops the current speech. Missing microphone permissions, "no-speech" and network errors show a short message under the composer. The mic button is hidden when the browser has no speech recognition (Firefox). Place words in dish names ("Hyderabadi", "Chettinad") are not city filters.
+- **Voice (bonus: voice ordering).** The Genie UI uses the browser Web Speech API; nothing changes on the server. The mic button runs `SpeechRecognition` (`en-IN`): the final transcript is put in the composer and sent through the same `POST /api/chat` call as typed text, so the same MCP tools, guardrails and code-level confirmation gate apply (a spoken "yes" or "haan" is a normal user turn). A second click (■) discards the transcript and clears the box without sending. When a reply finishes, `speechSynthesis` reads the plain text (markdown and emoji removed, `₹` read as "rupees"); replies with Devanagari use `hi-IN`, others use `en-IN`. The 🔈 button toggles voice replies (saved in `localStorage`); 🔊 stops the current speech. Missing microphone permissions, "no-speech" and network errors show a short message under the composer. The mic button is hidden when the browser has no speech recognition (Firefox). Place words in dish names ("Hyderabadi", "Chettinad") are not city filters.
 - **Providers.** Gemini first, then Groq, OpenRouter, OpenAI-compatible, then the rule-based mock. `GENIE_PROVIDER` forces one. The header shows the active provider and model.
 
 ## Search and ranking
@@ -200,19 +201,21 @@ Metrics are reported in the README and saved to `eval-results.json`. Intents tha
 - **JSON store, not a database.** Simple, zero setup, easy to inspect. It assumes one process; two servers would not share state. A Postgres or Mongo adapter would replace `src/store.ts`.
 - **Tokens are stateless HMAC, not sessions.** Logout only clears the browser token. A compromised token lives until expiry (30 days) unless `TOKEN_SECRET` changes.
 - **Conversations are in memory.** A restart clears chat history; carts, orders and users persist.
+- **Demo dessert search.** The demo calls `search_dishes` with the MCP `query` field across local menus. If there is no exact dessert match, it searches once for snacks with the same filters. It previews a labeled alternative only for an empty cart and waits for confirmation. With no match it asks before changing constraints.
 - **Dataset gaps are real.** Some cities have no biryani or no desserts, and some dish-plus-budget pairs have no dish at all (Hyderabad has nothing at or below ₹150). The agent names the gap and offers a substitute within budget, or refuses and asks to raise the budget when nothing fits. After two zero-result searches for the same item, the prompt and a tool-result note tell it to stop retrying, search once for safe alternatives under the same budget, then add and preview the best one. The loop allows 16 steps. In the 40-intent eval this gives 39/40: intent #34 is an impossible budget and the strict `max_total` check marks the correct refusal as a fail.
 - **In-memory vectors.** Good for 3,000 dishes; a vector database is the next step for a larger catalogue.
 - **Free-tier LLM limits.** Gemini can return 429/503 under load. The provider retries short bursts; the eval waits and retries; the UI shows the error to the user.
 
-## Deployment plan
+## Runtime configuration
+
+`src/config.ts` reads server settings once at startup. The same quantity cap applies in the cart and MCP schemas. Checkout, MCP descriptions and both agent modes use the same high-value threshold. Amounts in the examples assume the defaults. The signup form reads the default budget and city from `GET /api/meta`. A missing local signing key creates a fresh key each time the server starts.
+
+## Deployment
 
 The server is a single Node process. On a host with `NODE_ENV=production`, it listens on `PORT` and `0.0.0.0`; the built UI is served at `/genie/`.
 
-Required environment on the host:
+The Render blueprint runs `npm ci --include=dev` and `npm start` with the committed `web/dist`. Rebuild it after UI changes with `npm ci --prefix web` and `npm run genie:build`. Check `GET /health` and `/genie/` after deployment.
 
-- `TOKEN_SECRET` — long random string (do not use the dev default).
-- `DB_PATH` — a persistent disk path (the local JSON store is not shared across instances).
-- `GEMINI_API_KEY` (or another provider key).
-- `NODE_ENV=production`; the platform sets `PORT`.
+Production requires a nonblank `TOKEN_SECRET`. The blueprint generates one for new services. Existing services must retain their signing key. Provider keys are optional and Genie uses demo mode without one.
 
-Build step: `npm install && npm run genie:build`. Start step: `npm run start`. Health check: `GET /health`.
+The free blueprint has no persistent disk. For durable storage, mount a disk and set `DB_PATH` to a file on it. Keep a single server instance when using JSON storage.

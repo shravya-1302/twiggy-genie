@@ -671,7 +671,7 @@ export default function App() {
             {(listening || voiceError) && (
               <div className={`voice-status ${listening ? 'listening' : 'error'}`} role="status">
                 <span className="voice-dot" />
-                {listening ? 'Listening… speak your order. Tap ■ when you are done.' : voiceError}
+                {listening ? 'Listening… pause to send. Tap ■ to cancel.' : voiceError}
               </div>
             )}
             <div className="composer-row">
@@ -700,8 +700,8 @@ export default function App() {
                   className={`voice-btn mic-btn ${listening ? 'listening' : ''}`}
                   onClick={toggleListening}
                   disabled={streaming}
-                  aria-label={listening ? 'Stop listening' : 'Speak your order'}
-                  title={listening ? 'Stop listening' : 'Speak your order'}
+                  aria-label={listening ? 'Cancel voice input' : 'Speak your order'}
+                  title={listening ? 'Cancel voice input' : 'Speak your order'}
                 >
                   {listening ? '■' : '🎙️'}
                 </button>
