@@ -3,6 +3,32 @@ import { mockTurn } from './mock.js';
 
 const DEMO_PROVIDER: ProviderConfig = { kind: 'mock', model: 'rule-based-demo', label: 'Demo (rule-based)' };
 
+function groqProvider(apiKey: string): ProviderConfig {
+  return {
+    kind: 'openai',
+    apiKey,
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+    label: 'Groq',
+  };
+}
+
+class ProviderUnavailable extends Error {}
+
+// Only failures before a response stream starts are eligible for failover.
+async function requestStream(url: string, init: RequestInit, label: string) {
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(30000) }).catch(() => {
+    throw new ProviderUnavailable(`${label} connection failed`);
+  });
+  if (!res.ok || !res.body) {
+    await res.body?.cancel();
+    const unavailable = [401, 403, 408, 429].includes(res.status) || res.status >= 500;
+    const Failure = unavailable ? ProviderUnavailable : Error;
+    throw new Failure(`${label} API error ${res.status}`);
+  }
+  return res.body;
+}
+
 export function resolveProvider(): ProviderConfig {
   const forced = process.env.GENIE_PROVIDER?.trim().toLowerCase();
 
@@ -27,15 +53,7 @@ export function resolveProvider(): ProviderConfig {
         label: 'OpenAI-compatible',
       };
     }
-    if (groqKey) {
-      return {
-        kind: 'openai',
-        apiKey: groqKey,
-        baseUrl: 'https://api.groq.com/openai/v1',
-        model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-        label: 'Groq',
-      };
-    }
+    if (groqKey) return groqProvider(groqKey);
     if (openrouterKey) {
       return {
         kind: 'openai',
@@ -61,7 +79,8 @@ export function resolveProvider(): ProviderConfig {
     return DEMO_PROVIDER;
   }
   if (forced === 'gemini') return gemini();
-  if (forced === 'openai' || forced === 'groq' || forced === 'openrouter') {
+  if (forced === 'groq') return groqProvider(groqKey ?? '');
+  if (forced === 'openai' || forced === 'openrouter') {
     const p = openaiCompatible();
     if (p) return p;
   }
@@ -165,7 +184,7 @@ async function openaiTurn(
     tool_choice: 'auto',
   };
 
-  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+  const stream = await requestStream(`${cfg.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -173,16 +192,11 @@ async function openaiTurn(
       ...(cfg.baseUrl?.includes('openrouter') ? { 'HTTP-Referer': 'https://twiggy.local', 'X-Title': 'Twiggy Genie' } : {}),
     },
     body: JSON.stringify(body),
-  });
-  if (!res.ok || !res.body) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`${cfg.label} API error ${res.status}: ${errText.slice(0, 400)}`);
-  }
-
+  }, cfg.label);
   let text = '';
   let usage: TokenUsage | undefined;
   const callAcc = new Map<number, { id: string; name: string; args: string }>();
-  const reader = res.body.getReader();
+  const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
 
@@ -305,32 +319,17 @@ async function geminiTurn(
   };
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(cfg.apiKey ?? '')}`;
-  let res: Response | null = null;
-  let errText = '';
-  // Gemini returns 503/429 when a model is busy. Retry a few times before giving up.
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (res.ok && res.body) break;
-    errText = await res.text().catch(() => '');
-    const retryable = res.status === 503 || res.status === 429 || res.status >= 500;
-    if (!retryable || attempt === 4) {
-      throw new Error(`Gemini API error ${res.status}: ${errText.slice(0, 400)}`);
-    }
-    await new Promise((r) => setTimeout(r, 1200 * attempt));
-  }
-  if (!res || !res.ok || !res.body) {
-    throw new Error(`Gemini API error ${res?.status ?? 0}: ${errText.slice(0, 400)}`);
-  }
+  const stream = await requestStream(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }, cfg.label);
 
   let text = '';
   let usage: TokenUsage | undefined;
   const rawParts: any[] = [];
   const toolCalls: ToolCall[] = [];
-  const reader = res.body.getReader();
+  const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let callCounter = 0;
@@ -389,10 +388,19 @@ async function geminiTurn(
 export async function completeTurn(
   cfg: ProviderConfig,
   opts: TurnOptions,
+  onFallback: (next: ProviderConfig) => void,
 ): Promise<ProviderTurnResult> {
-  if (cfg.kind === 'mock') {
-    return mockTurn({ messages: opts.messages, user: opts.user, pending: opts.pending, onToken: opts.onToken });
+  // Change only the current inference step. Never restart the chat or replay MCP calls.
+  while (cfg.kind !== 'mock') {
+    try {
+      return await (cfg.kind === 'gemini' ? geminiTurn(cfg, opts) : openaiTurn(cfg, opts));
+    } catch (error) {
+      const selected = process.env.GENIE_PROVIDER?.trim().toLowerCase();
+      if (!(error instanceof ProviderUnavailable) || (selected && selected !== 'auto')) throw error;
+      const key = process.env.GROQ_API_KEY?.trim();
+      cfg = cfg.kind === 'gemini' && key ? groqProvider(key) : DEMO_PROVIDER;
+      onFallback(cfg);
+    }
   }
-  if (cfg.kind === 'gemini') return geminiTurn(cfg, opts);
-  return openaiTurn(cfg, opts);
+  return mockTurn({ messages: opts.messages, user: opts.user, pending: opts.pending, onToken: opts.onToken });
 }

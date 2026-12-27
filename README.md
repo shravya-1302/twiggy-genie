@@ -44,12 +44,14 @@ Environment variables:
 | `SIM_SPEED` | `2` | Order simulator speed. `2` means lifecycle timings run twice as fast. |
 | `CONFIRMATION_TTL_MS` | `900000` | Confirmation id lifetime (15 minutes). |
 | `GEMINI_API_KEY` | — | Google AI Studio key. When set, Genie uses Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`). |
-| `GROQ_API_KEY` | — | Groq key. Used when no Gemini key is set (`GROQ_MODEL`, default `llama-3.3-70b-versatile`). |
+| `GROQ_API_KEY` | — | Optional Groq key for automatic failover or direct use (`GROQ_MODEL`, default `llama-3.3-70b-versatile`). |
 | `OPENROUTER_API_KEY` | — | OpenRouter key (`OPENROUTER_MODEL`, default `openai/gpt-4o-mini`). |
 | `OPENAI_API_KEY` | — | OpenAI or any OpenAI-compatible API (`OPENAI_BASE_URL`, `OPENAI_MODEL`), or `LLM_BASE_URL` + `LLM_API_KEY` + `LLM_MODEL`. |
 | `GENIE_PROVIDER` | auto | Force `gemini`, `openai`/`groq`/`openrouter`, or `mock` (rule-based demo agent). |
 | `MCP_SELF_URL` | `http://127.0.0.1:$PORT/mcp` | MCP URL that Genie's MCP client connects to. |
 | `EVAL_INPUT_USD_PER_M` / `EVAL_OUTPUT_USD_PER_M` | `0.10` / `0.40` | USD per million tokens used by `npm run eval` to estimate cost. |
+
+Leave `GENIE_PROVIDER` unset for automatic fallback. If Gemini is unavailable before streaming, Genie sends the current conversation and tool context to Groq when configured. Otherwise it uses the built-in demo planner. The UI shows the active provider. Set `GENIE_PROVIDER=gemini` for a Gemini-only evaluation or to prevent fallback to another service.
 
 To use a real LLM, put `GEMINI_API_KEY=...` (or `GROQ_API_KEY=...`) in `.env` and run `npm run start`. Without a key, Genie runs in Demo mode (rule-based agent over the same MCP tools).
 
@@ -60,7 +62,7 @@ npm run typecheck    # TypeScript
 npm test             # startup settings and all three smoke suites
 npm run smoke        # 14 end-to-end checks for the Commerce API
 npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
-npm run smoke:genie  # 18 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:genie  # 19 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -222,7 +224,7 @@ The one failure is intent #34 (`Hyderabad / veg / "a dessert under 150"`). It ca
 
 An earlier 25-intent run scored 24/25: intent #20 (`Mumbai / veg / "a dessert under 150"`) failed because Mumbai has no desserts, and Genie searched for desserts 11 times and ran out of steps. Two changes fixed it: the chat loop step limit went from 12 to 16, and the prompt plus a tool-result note now say to stop after two zero-result searches for the same item, search once for safe alternatives (for example `snacks`) under the same budget, then add and preview the best one. Intent #20 now previews Pani Puri (₹136) from Spice Point 50 as an alternative and passes. It also passes in this full 40-intent run. The full per-intent record is in `eval-results.json`.
 
-Note: on the Gemini free tier the run sometimes gets HTTP 429 / 503 (quota or high demand). The eval script waits (`--quota-wait`, default 45 s) and retries the intent; the provider itself retries short 503/429 bursts 4 times.
+For single-provider runs, pin the provider. The evaluator can retry quota errors using `--quota-wait` and `--quota-retries`.
 
 ## Dataset
 
