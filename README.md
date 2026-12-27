@@ -41,7 +41,7 @@ Environment variables:
 | `MAX_ITEM_QTY` | 50 | Maximum units per dish in the cart. |
 | `DEFAULT_BUDGET` | 500 | Default budget in rupees for new profiles, including the Genie form. |
 | `DEFAULT_CITY` | Bengaluru | Default city for new profiles and the eval token. |
-| `DEFAULT_DIET` | veg | Default diet for new profiles and the eval token. |
+| `DEFAULT_DIET` | `nonveg` | Default diet for new profiles and the eval token; all food categories are allowed unless the user selects a restriction. |
 | `MAX_AGENT_STEPS` | 16 | Maximum agent iterations per turn. |
 | `TRAVEL_SPEED_KMH` | 22 | Travel speed for ETA estimates. |
 | `DB_PATH` | `server-data/db.json` | JSON persistence file for users, carts, orders and confirmations (used when `DATABASE_URL` is not set). |
@@ -60,7 +60,7 @@ Leave `GENIE_PROVIDER` unset for automatic fallback. If Gemini is unavailable be
 
 To use a real LLM, put `GEMINI_API_KEY=...` (or `GROQ_API_KEY=...`) in `.env` and run `npm run start`. Without a key, Genie runs in Demo mode (rule-based agent over the same MCP tools).
 
-**Persistent storage with Neon Postgres.** Render free has a temporary disk, so data is lost on sleep, restart or redeploy. To keep data, create a free Neon project at https://console.neon.tech, copy its connection string, and set `DATABASE_URL` in the Render dashboard (Environment tab) or in `.env` locally. On startup the server loads the data from Postgres (it creates the table `twiggy_state` if needed) and saves every change there. `/health` shows `store: "postgres"` or `store: "file"` and `db_connected` reports whether PostgreSQL initialization succeeded. If startup loading fails, the app serves in-memory data only and skips PostgreSQL writes to protect the saved snapshot. Later write failures are logged; new changes may not persist during an outage. Without `DATABASE_URL`, the JSON file is used as before.
+**Persistent storage with Neon Postgres.** Render free has an ephemeral local disk, so data stored only in local JSON may be lost on sleep, restart or redeploy. To keep data, create a free Neon project at https://console.neon.tech, copy its connection string, and set `DATABASE_URL` in the Render dashboard (Environment tab) or in `.env` locally. On startup the server loads the data from Postgres (it creates the table `twiggy_state` if needed) and queues debounced snapshot writes there. `/health` shows `store: "postgres"` or `store: "file"` and `db_connected` reports whether PostgreSQL initialization succeeded. If startup loading fails, the app serves in-memory data only and skips PostgreSQL writes to protect the saved snapshot. Later write failures are logged; new changes may not persist during an outage. Without `DATABASE_URL`, the JSON file is used as before.
 
 Checks:
 
@@ -73,7 +73,7 @@ npm run smoke:genie  # 22 checks for the Genie chat SSE stream with the demo age
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
-Each check script uses its own DB file in `server-data/` (`smoke-api-db.json`, `smoke-mcp-db.json`, `smoke-genie-db.json`, `eval-db.json`), so checks never touch `server-data/db.json`.
+For isolated local checks, leave `DATABASE_URL` unset. Each check script uses its own DB file in `server-data/` (`smoke-api-db.json`, `smoke-mcp-db.json`, `smoke-genie-db.json`, `eval-db.json`), so checks never touch `server-data/db.json`.
 
 ## Getting a test token (for the MCP server and automated tests)
 
@@ -203,7 +203,7 @@ npm run eval -- --ids 1,3,5,20       # chosen ids
 GENIE_PROVIDER=mock npm run eval     # rule-based demo agent, no LLM cost, about 1s per intent
 ```
 
-The script starts its own server on a free port with a separate DB file (`server-data/eval-db.json`), so it does not touch the running app data. Options: `--delay <ms>` (default 5000), `--quota-retries <n>` (default 2), `--quota-wait <ms>` (default 45000), `--base-url <url>` to test an already running server, `--out <file>`.
+With `DATABASE_URL` unset, the script starts its own server on a free port with a separate DB file (`server-data/eval-db.json`), so it does not touch the running app data. Options: `--delay <ms>` (default 5000), `--quota-retries <n>` (default 2), `--quota-wait <ms>` (default 45000), `--base-url <url>` to test an already running server, `--out <file>`.
 
 Cost comes from real token counts in the `done` event (`usage`, captured from Gemini `usageMetadata` / OpenAI `usage`) and is converted with `EVAL_INPUT_USD_PER_M` (default `0.10`) and `EVAL_OUTPUT_USD_PER_M` (default `0.40`) USD per million tokens. These are assumed list prices for a Flash-Lite class model; set the env vars to your real rates if they differ.
 
