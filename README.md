@@ -8,7 +8,7 @@ Twiggy is a food delivery app in 6 Indian cities. This repo has three pieces:
 
 Everything runs from one Node process (Express + TypeScript + official MCP TypeScript SDK) plus the built React UI.
 
-Live demo (Render free tier): **https://twiggy-genie-x9g8.onrender.com/genie/** — MCP endpoint: `https://twiggy-genie-x9g8.onrender.com/mcp`. The free instance sleeps after 15 minutes idle, so the first request can take 30–60 seconds to wake up, and its disk is reset on restart.
+Live demo (Render free tier): **https://twiggy-genie-x9g8.onrender.com/genie/** — MCP endpoint: `https://twiggy-genie-x9g8.onrender.com/mcp`. The free instance sleeps after 15 minutes idle, so the first request can take 30–60 seconds to wake up, and its local disk is ephemeral. The deployed app uses Neon PostgreSQL for durable user, cart and order storage.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the system design, module map, confirmation flow, guardrails and trade-offs.
 
@@ -58,7 +58,7 @@ Leave `GENIE_PROVIDER` unset for automatic fallback. If Gemini is unavailable be
 
 To use a real LLM, put `GEMINI_API_KEY=...` (or `GROQ_API_KEY=...`) in `.env` and run `npm run start`. Without a key, Genie runs in Demo mode (rule-based agent over the same MCP tools).
 
-**Persistent storage with Neon Postgres.** Render free has a temporary disk, so data is lost on sleep, restart or redeploy. To keep data, create a free Neon project at https://console.neon.tech, copy its connection string, and set `DATABASE_URL` in the Render dashboard (Environment tab) or in `.env` locally. On startup the server loads the data from Postgres (it creates the table `twiggy_state` if needed) and saves every change there. `/health` shows `store: "postgres"` or `store: "file"`. Without `DATABASE_URL`, the JSON file is used as before.
+**Persistent storage with Neon Postgres.** Render free has a temporary disk, so data is lost on sleep, restart or redeploy. To keep data, create a free Neon project at https://console.neon.tech, copy its connection string, and set `DATABASE_URL` in the Render dashboard (Environment tab) or in `.env` locally. On startup the server loads the data from Postgres (it creates the table `twiggy_state` if needed) and saves every change there. `/health` shows `store: "postgres"` or `store: "file"` and `db_connected` reports whether PostgreSQL initialization succeeded. If startup loading fails, the app serves in-memory data only and skips PostgreSQL writes to protect the saved snapshot. Later write failures are logged; new changes may not persist during an outage. Without `DATABASE_URL`, the JSON file is used as before.
 
 Checks:
 
@@ -86,7 +86,7 @@ curl -s -X POST http://127.0.0.1:4000/api/eval/token \
 
 `{ "profile": { ... } }` is also accepted for older callers. The response has only `token`.
 
-`diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`. `allergens` accepts dataset names (`peanut`, `tree_nut`, `dairy`, `gluten`, `soy`, `egg`, `shellfish`) and common aliases (`peanuts`, `milk`, `nuts`). `city` is one of Bengaluru, Mumbai, Delhi, Hyderabad, Pune, Chennai. `budget` defaults to 500.
+`diet` is one of `veg`, `jain`, `eggetarian`, `nonveg`. `allergens` accepts dataset names (`peanut`, `tree_nut`, `dairy`, `gluten`, `soy`, `egg`, `shellfish`) and common aliases (`peanuts`, `milk`, `nuts`). `city` is one of Bengaluru, Mumbai, Delhi, Hyderabad, Pune, Chennai. `budget` defaults to 500. If omitted, the backend defaults to Bengaluru, `nonveg` (all diet categories allowed), and an empty allergen list. The vegetarian/peanut/Bengaluru/₹300 example is an evaluation profile, not a mandatory user profile. Explicit user preferences override these defaults.
 
 ### Accounts (email + password)
 
