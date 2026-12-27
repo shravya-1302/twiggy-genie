@@ -41,6 +41,8 @@ const pool = DATABASE_URL
   : null;
 /** 'postgres' when DATABASE_URL is set, else 'file'. */
 export const STORE_KIND: 'postgres' | 'file' = pool ? 'postgres' : 'file';
+/** True only after data was loaded from Postgres. Stays false if the first load failed, so an empty in-memory DB is never written over the stored data. */
+export let PG_CONNECTED = false;
 
 async function loadFromPostgres(): Promise<DB | null> {
   if (!pool) return null;
@@ -53,6 +55,7 @@ async function initDb(): Promise<DB> {
   if (!pool) return loadDb();
   try {
     const loaded = await loadFromPostgres();
+    PG_CONNECTED = true;
     if (loaded) {
       console.log('[store] loaded data from Postgres');
       return loaded;
@@ -60,7 +63,8 @@ async function initDb(): Promise<DB> {
     console.log('[store] Postgres table is empty, starting fresh');
     return structuredClone(EMPTY_DB);
   } catch (err) {
-    console.warn('[store] could not load from Postgres, starting fresh:', (err as Error).message);
+    PG_CONNECTED = false;
+    console.warn('[store] could not load from Postgres; keeping data in memory only, not writing to Postgres:', (err as Error).message);
     return structuredClone(EMPTY_DB);
   }
 }
@@ -71,7 +75,7 @@ let saveTimer: NodeJS.Timeout | null = null;
 let pgWrite: Promise<void> = Promise.resolve();
 
 function saveToPostgres(): Promise<void> {
-  if (!pool) return Promise.resolve();
+  if (!pool || !PG_CONNECTED) return Promise.resolve();
   const snapshot = JSON.stringify(db);
   pgWrite = pgWrite
     .then(async () => {
@@ -97,6 +101,10 @@ export function save(): void {
 
 export function saveNow(): void {
   if (pool) {
+    if (!PG_CONNECTED) {
+      console.warn('[store] Postgres not connected; skipping write to avoid overwriting stored data.');
+      return;
+    }
     void saveToPostgres();
     return;
   }
@@ -116,9 +124,6 @@ export async function flush(): Promise<void> {
     clearTimeout(saveTimer);
     saveTimer = null;
     saveNow();
-  } else if (pool) {
-    // Make sure the latest state is written even if no save was pending.
-    void saveToPostgres();
   }
   await pgWrite;
   await pool?.end().catch(() => {});
