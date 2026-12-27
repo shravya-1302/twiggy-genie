@@ -6,6 +6,7 @@
 import type { AgentMessage, PendingConfirmation, ProviderTurnResult, ToolCall } from './types.js';
 import type { User } from '../types.js';
 import { isAffirmative } from './affirmative.js';
+import { isHinglish, type ReplyLanguage } from './language.js';
 
 const FOOD_WORDS = [
   'paneer', 'chicken', 'biryani', 'dosa', 'idli', 'curry', 'fried rice', 'noodles', 'thali', 'roll',
@@ -67,11 +68,14 @@ function matchNum(text: string, re: RegExp): number | undefined {
 function parseRequest(text: string, user: User): Parsed {
   const lower = text.toLowerCase();
 
-  const maxPrice = matchNum(lower, /(?:under|below|less than|within|max(?:imum)?|budget(?: of)?|upto|up to)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})/i);
+  const maxPrice =
+    matchNum(lower, /(?:under|below|less than|within|max(?:imum)?|budget(?: of)?|upto|up to)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})/i) ??
+    // Hinglish: "300 se kam", "300 ke andar", "300 tak"
+    matchNum(lower, /(?:₹|rs\.?|inr)?\s*(\d{2,5})\s*(?:rupees?|rupaye|rs)?\s*(?:se\s+kam|se\s+niche|ke\s+andar|ke\s+niche|tak)\b/i);
   const maxEta =
     matchNum(lower, /(?:arrives?\s+in|in|within|deliver(?:s|y|ed)?\s+in)\s*(\d{1,3})\s*(?:min|mins|minutes)\b/i) ??
     matchNum(lower, /\b(\d{1,3})\s*(?:min|mins|minutes)\b/i);
-  const spicy = /\bspicy\b/.test(lower);
+  const spicy = /\b(?:spicy|teekh\w*|tikha|tikhi|mirchi\w*|masaledar)\b/.test(lower);
 
   let qty: number | undefined;
   const mQty =
@@ -79,6 +83,9 @@ function parseRequest(text: string, user: User): Parsed {
     lower.match(/\b(\d{1,2})\s+(?:x\s+)?(?:paneer|chicken|biryani|dosa|idli|curry|naan|roti|roll|burger|pizza|sandwich|momos|samosa|dish|plates?|bowls?)/);
   if (mQty) qty = Number(mQty[1]);
   if (/\bfor\s+(?:two|2)\b/.test(lower)) qty = qty ?? 2;
+  // Hinglish: "do ke liye", "2 logon ke liye", "3 ke liye"
+  const keLiye = lower.match(/\b(do|2|\d{1,2})\s+(?:ke\s+liye|logon?\s+ke\s+liye|logo\s+ke\s+liye|bandon\s+ke\s+liye|janon?\s+ke\s+liye)\b/);
+  if (keLiye) qty = qty ?? (keLiye[1] === 'do' ? 2 : Number(keLiye[1]));
 
   let restaurantQuery: string | undefined;
   const restMatch = lower.match(/\bfrom\s+([a-z0-9][a-z0-9 &'-]*?)(?=\s+(?:whatever|under|that|which|and|please|with)\b|[,.]|$)/);
@@ -115,9 +122,12 @@ function parseRequest(text: string, user: User): Parsed {
 
   const wantsClarify =
     /(?:something|anything)\s+nice|anything good|surprise me|not sure|whatever you (?:like|recommend)|you (?:choose|decide)/.test(lower) ||
-    /^(?:hi|hello|hey|help)\b/.test(lower.trim());
+    /\b(?:kuch\s+(?:ac+ha|achha|badhiya|bhi|special|khaas)|jo\s+aap|aap\s+(?:decide|choose|batao)|kya\s+(?:ac+ha|badhiya))\b/.test(lower) ||
+    /^(?:hi|hello|hey|help|namaste|namaskar|kya\s+haal)\b/.test(lower.trim());
 
-  const isEdit = /\b(?:make it (?:two|2)|swap|replace|change|switch|instead|remove|delete|drop|less spicy|more spicy|one more|add one)\b/.test(lower);
+  const isEdit =
+    /\b(?:make it (?:two|2)|swap|replace|change|switch|instead|remove|delete|drop|less spicy|more spicy|one more|add one)\b/.test(lower) ||
+    /\b(?:badal\w*|badlo|hatao|hata\s+do|nikal\w*|nikaal\w*|ek\s+aur|kam\s+teekh\w*|zyada\s+teekh\w*|jada\s+teekh\w*)\b/.test(lower);
 
   return {
     qty,
@@ -131,12 +141,12 @@ function parseRequest(text: string, user: User): Parsed {
     conflicts,
     wantsClarify,
     isEdit,
-    wantsTwo: /\bmake it (?:two|2)\b/.test(lower),
-    wantsLessSpicy: /\b(?:less spicy|milder|less hot)\b/.test(lower),
-    wantsMoreSpicy: /\b(?:more spicy|spicier|hotter)\b/.test(lower),
-    wantsRemove: /\b(?:remove|delete|drop)\b/.test(lower),
+    wantsTwo: /\bmake it (?:two|2)\b|\b(?:do|2)\s+kar\s+do\b/.test(lower),
+    wantsLessSpicy: /\b(?:less spicy|milder|less hot|kam\s+teekh\w*|kam\s+spicy|kam\s+mirchi)\b/.test(lower),
+    wantsMoreSpicy: /\b(?:more spicy|spicier|hotter|zyada\s+teekh\w*|jada\s+teekh\w*|zyada\s+spicy|aur\s+teekh\w*)\b/.test(lower),
+    wantsRemove: /\b(?:remove|delete|drop|hatao|hata\s+do|nikal\s+do|nikaal\s+do|mat\s+bhejo)\b/.test(lower),
     wantsUsual:
-      /\b(?:my usual|the usual|usual order|order again|reorder|my regular|my favou?rite|same as (?:last time|before|yesterday)|last order)\b/.test(lower),
+      /\b(?:my usual|the usual|usual order|order again|reorder|my regular|my favou?rite|same as (?:last time|before|yesterday)|last order|mera\s+usual|usual\s+wala|wahi\s+order|wohi\s+order|pichla\s+order|purana\s+order|phir\s+se\s+order)\b/.test(lower),
   };
 }
 
@@ -203,16 +213,32 @@ function swapContext(calls: ObservedCall[], parsed: Parsed) {
   return { cart, original, replacement };
 }
 
-function summarizeCart(cart: any): string {
-  if (!cart || !cart.items?.length) return 'Your cart is empty right now. Tell me what you feel like eating and I will find something that fits your diet and allergies.';
+function summarizeCart(cart: any, lang: ReplyLanguage = 'en'): string {
+  if (!cart || !cart.items?.length) {
+    return lang === 'hinglish'
+      ? 'Aapka cart abhi khali hai. Batao kya khana hai, main aapke diet aur allergy ke hisaab se dhundh dunga.'
+      : 'Your cart is empty right now. Tell me what you feel like eating and I will find something that fits your diet and allergies.';
+  }
   const lines = cart.items.map((i: any) => `• ${i.qty} × ${i.name} — ₹${i.line_total}`);
+  if (lang === 'hinglish') {
+    return `Aapka cart ${cart.restaurant?.name ?? 'Twiggy'} se:\n${lines.join('\n')}\nTotal: ₹${cart.total} · ETA lagbhag ${cart.eta_minutes} min`;
+  }
   return `Your cart from ${cart.restaurant?.name ?? 'Twiggy'}:\n${lines.join('\n')}\nTotal: ₹${cart.total} · ETA about ${cart.eta_minutes} min`;
 }
 
-function previewText(d: any): string {
-  if (!d) return 'Here is your preview. Shall I place the order?';
+function previewText(d: any, lang: ReplyLanguage = 'en'): string {
+  if (!d) {
+    return lang === 'hinglish' ? 'Ye aapka order preview hai. Order place karun?' : 'Here is your preview. Shall I place the order?';
+  }
   const items: any[] = d.items ?? [];
   const lines = items.map((i) => `• ${i.qty} × ${i.name} — ₹${i.line_total}`);
+  if (lang === 'hinglish') {
+    const head = `Aapka order preview ${d.restaurant?.name ?? 'Twiggy'} se:`;
+    const tail = d.requires_high_value_confirmation
+      ? `Aapka total ₹${d.total} hai, jo ₹2,000 se zyada hai. Order confirm karte hain?`
+      : 'Order place karun?';
+    return `${head}\n${lines.join('\n')}\nTotal: ₹${d.total} · ETA lagbhag ${d.eta_minutes} min\n${tail}`;
+  }
   const head = `Here's your order preview from ${d.restaurant?.name ?? 'Twiggy'}:`;
   const tail = d.requires_high_value_confirmation
     ? `Your total is ₹${d.total}, which is above ₹2,000. Do you confirm this order?`
@@ -220,10 +246,34 @@ function previewText(d: any): string {
   return `${head}\n${lines.join('\n')}\nTotal: ₹${d.total} · ETA about ${d.eta_minutes} min\n${tail}`;
 }
 
-function orderText(d: any, cancelled = false): string {
-  if (!d) return cancelled ? 'Order cancelled.' : 'Order placed.';
-  if (cancelled || d.status === 'CANCELLED') return `Your order ${d.id} from ${d.restaurant_name} is cancelled.`;
-  return `Order placed! ${d.id} from ${d.restaurant_name}: ${d.items.map((i: any) => `${i.qty} × ${i.name}`).join(', ')}. Total ₹${d.total} · ETA about ${d.eta_minutes} min. Track it any time — I will update you as it moves.`;
+function orderText(d: any, cancelled = false, lang: ReplyLanguage = 'en'): string {
+  if (!d) {
+    if (lang === 'hinglish') return cancelled ? 'Order cancel ho gaya.' : 'Order place ho gaya.';
+    return cancelled ? 'Order cancelled.' : 'Order placed.';
+  }
+  if (cancelled || d.status === 'CANCELLED') {
+    return lang === 'hinglish'
+      ? `Aapka order ${d.id} (${d.restaurant_name}) cancel ho gaya.`
+      : `Your order ${d.id} from ${d.restaurant_name} is cancelled.`;
+  }
+  const items = d.items.map((i: any) => `${i.qty} × ${i.name}`).join(', ');
+  if (lang === 'hinglish') {
+    return `Order place ho gaya! ${d.id} ${d.restaurant_name} se: ${items}. Total ₹${d.total} · ETA lagbhag ${d.eta_minutes} min. Kabhi bhi track kar sakte hain — main status batata rahunga.`;
+  }
+  return `Order placed! ${d.id} from ${d.restaurant_name}: ${items}. Total ₹${d.total} · ETA about ${d.eta_minutes} min. Track it any time — I will update you as it moves.`;
+}
+
+/** Reply language: Hinglish when the user writes Hinglish; short replies like "haan"/"yes" keep the previous user language. */
+function replyLanguageFor(messages: AgentMessage[], lastUserIdx: number): ReplyLanguage {
+  const current = messages[lastUserIdx];
+  if (current?.role !== 'user') return 'en';
+  if (isHinglish(current.content)) return 'hinglish';
+  if (current.content.trim().split(/\s+/).length <= 4) {
+    for (let i = lastUserIdx - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return isHinglish(messages[i].content) ? 'hinglish' : 'en';
+    }
+  }
+  return 'en';
 }
 
 export function mockTurn(opts: {
@@ -251,13 +301,17 @@ export function mockTurn(opts: {
 
   const answer = (t: string) => answerWith(t, onToken);
   const call = (name: string, args: Record<string, unknown> = {}) => makeCall(name, args);
+  const lang = replyLanguageFor(messages, lastUserIdx);
+  const hinglish = lang === 'hinglish';
+  // Reply in English or Hinglish, following the user's language.
+  const say = (en: string, hi: string) => answer(hinglish ? hi : en);
 
   const triedDishIds = new Set(calls.filter((c) => c.name === 'add_to_cart').map((c) => String(c.args?.dish_id)));
   const last = calls[calls.length - 1];
   const searchDishCall = [...calls].reverse().find((c) => c.name === 'search_dishes');
   const menuCall = [...calls].reverse().find((c) => c.name === 'get_menu');
   const cart = calls.find((c) => c.name === 'view_cart' && c.ok)?.data;
-  const swapMode = !!cart && /(swap|replace|change|switch|instead|less spicy|more spicy)/i.test(lower);
+  const swapMode = !!cart && /(swap|replace|change|switch|instead|less spicy|more spicy|badal|badlo|hatao|hata|nikal|kam\s+teekh|zyada\s+teekh)/i.test(lower);
 
   // ------------------------------------------------------------ first step of the turn
   if (!calls.length) {
@@ -268,7 +322,10 @@ export function mockTurn(opts: {
           ...(pending.requires_high_value_confirmation ? { confirm_high_value: true } : {}),
         });
       }
-      return answer("There is nothing waiting for confirmation right now. Tell me what you'd like to order and I'll find something safe for you.");
+      return say(
+        "There is nothing waiting for confirmation right now. Tell me what you'd like to order and I'll find something safe for you.",
+        'Abhi koi order confirm karne ke liye nahi hai. Batao kya khana hai, main aapke diet aur allergy ke hisaab se safe option dhundh dunga.',
+      );
     }
 
     if (parsed.wantsUsual) {
@@ -277,15 +334,19 @@ export function mockTurn(opts: {
 
     if (parsed.conflicts.length) {
       const allergen = parsed.conflicts[0];
-      return answer(
+      return say(
         `I can't order ${parsed.q ?? 'that'} because it contains ${allergen}, which is on your allergy profile. Would you like me to find a safe alternative?`,
+        `Main ${parsed.q ?? 'ye dish'} order nahi kar sakta kyunki usme ${allergen} hai, jo aapki allergy profile mein hai. Koi aur safe option dhundh lun?`,
       );
     }
 
     if (parsed.isEdit) return call('view_cart');
 
     if (parsed.wantsClarify) {
-      return answer("Sure! Do you want something spicy, something light, or a dessert within a budget?");
+      return say(
+        'Sure! Do you want something spicy, something light, or a dessert within a budget?',
+        'Bilkul! Aapko kuch teekha chahiye, kuch halka, ya budget mein kuch meetha?',
+      );
     }
 
     const hasCriteria = !!parsed.q || !!parsed.category || !!parsed.restaurantQuery || parsed.maxPrice !== undefined || parsed.maxEta !== undefined || parsed.spicy;
@@ -296,7 +357,10 @@ export function mockTurn(opts: {
     }
     const dietOnly = /\b(?:jain|vegetarian|veg|gluten free|eggless)\b/.test(lower);
     if (!hasCriteria && !dietOnly) {
-      return answer('What are you in the mood for today? Tell me a cuisine or dish, a budget, or how fast you need it.');
+      return say(
+        'What are you in the mood for today? Tell me a cuisine or dish, a budget, or how fast you need it.',
+        'Aaj kya khane ka mann hai? Koi dish ya cuisine batao, ya budget ya time batao.',
+      );
     }
 
     if (parsed.restaurantQuery) {
@@ -317,23 +381,38 @@ export function mockTurn(opts: {
   if (last && !last.ok) {
     if (last.name === 'place_order') {
       if (last.code === 'HIGH_VALUE_CONFIRMATION_REQUIRED') {
-        return answer('Your total is above ₹2,000, so I need one more confirmation from you. Do you confirm this order?');
+        return say(
+          'Your total is above ₹2,000, so I need one more confirmation from you. Do you confirm this order?',
+          'Aapka total ₹2,000 se zyada hai, isliye ek baar aur confirmation chahiye. Order confirm karte hain?',
+        );
       }
       if (last.code === 'INVALID_CONFIRMATION' || last.code === 'CONFIRMATION_EXPIRED' || last.code === 'CONFIRMATION_STALE' || last.code === 'CONFIRMATION_USED') {
         return call('preview_order');
       }
-      return answer(`I couldn't place the order: ${last.message ?? last.code ?? 'unknown error'}`);
+      return say(
+        `I couldn't place the order: ${last.message ?? last.code ?? 'unknown error'}`,
+        `Order place nahi ho paya: ${last.message ?? last.code ?? 'unknown error'}`,
+      );
     }
     if (last.name === 'add_to_cart') {
       const candidates: any[] = searchDishCall?.data?.dishes ?? menuCall?.data?.items ?? [];
       const next = candidates.find((d) => !triedDishIds.has(d.id));
       if (next) return call('add_to_cart', { dish_id: next.id, qty: parsed.qty ?? 1 });
-      return answer(`I couldn't add that dish: ${last.message ?? last.code ?? 'not available'}`);
+      return say(
+        `I couldn't add that dish: ${last.message ?? last.code ?? 'not available'}`,
+        `Woh dish add nahi ho payi: ${last.message ?? last.code ?? 'available nahi hai'}`,
+      );
     }
     if (last.name === 'preview_order' || last.name === 'view_cart' || last.name === 'track_order' || last.name === 'cancel_order') {
-      return answer(`I couldn't finish that step: ${last.message ?? last.code ?? 'unknown error'}`);
+      return say(
+        `I couldn't finish that step: ${last.message ?? last.code ?? 'unknown error'}`,
+        `Yeh step pura nahi ho paya: ${last.message ?? last.code ?? 'unknown error'}`,
+      );
     }
-    return answer(`That step did not go through: ${last.message ?? last.code ?? 'unknown error'}`);
+    return say(
+      `That step did not go through: ${last.message ?? last.code ?? 'unknown error'}`,
+      `Woh step nahi chala: ${last.message ?? last.code ?? 'unknown error'}`,
+    );
   }
 
   // ------------------------------------------------------------ last call succeeded
@@ -342,7 +421,10 @@ export function mockTurn(opts: {
       const restaurants: any[] = last.data?.restaurants ?? [];
       if (!restaurants.length) {
         const what = parsed.restaurantQuery ?? parsed.category ?? 'option';
-        return answer(`I couldn't find a ${what} that fits your diet and allergies in ${user.city}. Would you like me to suggest something else?`);
+        return say(
+          `I couldn't find a ${what} that fits your diet and allergies in ${user.city}. Would you like me to suggest something else?`,
+          `Aapke diet aur allergy ke hisaab se ${what} ${user.city} mein nahi mila. Kuch aur suggest karun?`,
+        );
       }
       return call('get_menu', {
         restaurant_id: restaurants[0].id,
@@ -353,7 +435,12 @@ export function mockTurn(opts: {
 
     case 'get_menu': {
       const items: any[] = last.data?.items ?? [];
-      if (!items.length) return answer('Nothing on that menu fits your diet and allergies right now. Want me to look at another restaurant?');
+      if (!items.length) {
+        return say(
+          'Nothing on that menu fits your diet and allergies right now. Want me to look at another restaurant?',
+          'Us menu mein kuch bhi aapke diet aur allergy ke hisaab se nahi hai. Dusra restaurant dekhun?',
+        );
+      }
       let pick = items[0];
       for (const w of parsed.words) {
         const hit = items.find((i) => String(i.name).toLowerCase().includes(w));
@@ -369,13 +456,19 @@ export function mockTurn(opts: {
       if (swapMode && last.args?.restaurant_id) {
         const ctx = swapContext(calls, parsed);
         if (ctx?.replacement) return call('remove_from_cart', { dish_id: ctx.original.dish_id });
-        return answer(`I couldn't find a suitable replacement at ${cart?.restaurant?.name ?? 'that restaurant'}. Your cart is unchanged.`);
+        return say(
+          `I couldn't find a suitable replacement at ${cart?.restaurant?.name ?? 'that restaurant'}. Your cart is unchanged.`,
+          `Us restaurant mein koi accha replacement nahi mila. Aapka cart waisa hi hai.`,
+        );
       }
       const dishes: any[] = last.data?.dishes ?? [];
       if (!dishes.length) {
         const what = parsed.q ?? 'matching';
         const lowEta = parsed.maxEta !== undefined ? ` within ${parsed.maxEta} minutes` : '';
-        return answer(`I couldn't find a safe ${what} option under your constraints${lowEta}. Would you like me to loosen the budget or try another cuisine?`);
+        return say(
+          `I couldn't find a safe ${what} option under your constraints${lowEta}. Would you like me to loosen the budget or try another cuisine?`,
+          `Aapke budget aur conditions mein koi safe ${what} option nahi mila. Budget thoda badhaun ya dusri cuisine try karun?`,
+        );
       }
       const pick = dishes.find((d) => !triedDishIds.has(d.id)) ?? dishes[0];
       return call('add_to_cart', { dish_id: pick.id, qty: parsed.qty ?? 1 });
@@ -383,14 +476,20 @@ export function mockTurn(opts: {
 
     case 'get_order_history': {
       if (!last.data?.has_history) {
-        return answer("You haven't placed an order yet, so I don't have a usual for you. What would you like to order?");
+        return say(
+          "You haven't placed an order yet, so I don't have a usual for you. What would you like to order?",
+          'Aapne abhi tak koi order nahi kiya, isliye koi usual order nahi hai. Kya order karna hai?',
+        );
       }
       const usual = last.data?.usual;
       if (!usual) {
-        return answer(
+        return say(
           parsed.restaurantQuery
             ? `I couldn't find a past order from ${parsed.restaurantQuery}. What would you like to order?`
             : "I couldn't find a completed past order to use as your usual. What would you like to order?",
+          parsed.restaurantQuery
+            ? `Aapka ${parsed.restaurantQuery} se koi purana order nahi mila. Kya order karna hai?`
+            : 'Koi pura purana order nahi mila. Kya order karna hai?',
         );
       }
       const safe = safeUsualItems(usual);
@@ -398,7 +497,10 @@ export function mockTurn(opts: {
         const blocked = (usual.items ?? [])
           .map((i: any) => `${i.name}${i.issue ? ` (${i.issue})` : ''}`)
           .join(', ');
-        return answer(`Your usual from ${usual.restaurant.name} is not available right now: ${blocked}. Would you like me to find something else?`);
+        return say(
+          `Your usual from ${usual.restaurant.name} is not available right now: ${blocked}. Would you like me to find something else?`,
+          `Aapka ${usual.restaurant.name} wala usual abhi available nahi hai: ${blocked}. Kuch aur dhundh lun?`,
+        );
       }
       const next = safe.find((i: any) => !triedDishIds.has(i.dish_id)) ?? safe[0];
       return call('add_to_cart', { dish_id: next.dish_id, qty: next.qty });
@@ -420,24 +522,27 @@ export function mockTurn(opts: {
         if (ctx?.replacement) return call('add_to_cart', { dish_id: ctx.replacement.id, qty: ctx.original.qty });
       }
       if (last.data?.items?.length) return call('preview_order');
-      return answer('Your cart is now empty.');
+      return say('Your cart is now empty.', 'Aapka cart ab khali hai.');
     }
 
     case 'clear_cart':
-      return answer('Your cart is cleared. What would you like to order instead?');
+      return say('Your cart is cleared. What would you like to order instead?', 'Cart clear ho gaya. Ab kya order karna hai?');
 
     case 'view_cart': {
       const items: any[] = cart?.items ?? [];
       if (parsed.wantsTwo) {
-        if (!items.length) return answer('Your cart is empty. What would you like two of?');
+        if (!items.length) return say('Your cart is empty. What would you like two of?', 'Cart khali hai. Kya order karna hai?');
         return call('update_cart_item', { dish_id: items[0].dish_id, qty: 2 });
       }
       if (swapMode) {
-        if (!items.length) return answer('Your cart is empty. What would you like to change?');
+        if (!items.length) return say('Your cart is empty. What would you like to change?', 'Cart khali hai. Kya badalna hai?');
         const target = pickTarget(items, parsed.words);
-        if (!target) return answer('I could not find that item in your cart.');
+        if (!target) return say('I could not find that item in your cart.', 'Woh item aapke cart mein nahi mila.');
         if (parsed.wantsLessSpicy && target.spice_level <= 1) {
-          return answer(`${target.name} is already the mildest dish on the menu. Would you like me to swap it for something completely different?`);
+          return say(
+            `${target.name} is already the mildest dish on the menu. Would you like me to swap it for something completely different?`,
+            `${target.name} already sabse kam teekha dish hai. Koi bilkul alag dish swap karun?`,
+          );
         }
         const spiceFilter: Record<string, unknown> = parsed.wantsMoreSpicy
           ? { min_spice: Math.min(5, target.spice_level + 1) }
@@ -446,33 +551,41 @@ export function mockTurn(opts: {
       }
       if (parsed.wantsRemove) {
         const target = pickTarget(items, parsed.words);
-        if (!target) return answer('I could not find that item in your cart.');
+        if (!target) return say('I could not find that item in your cart.', 'Woh item aapke cart mein nahi mila.');
         return call('remove_from_cart', { dish_id: target.dish_id });
       }
-      return answer(summarizeCart(cart));
+      return answer(summarizeCart(cart, lang));
     }
 
     case 'preview_order': {
       const usual = calls.find((c) => c.name === 'get_order_history' && c.ok)?.data?.usual;
       const prefix =
-        usual && last.data?.restaurant?.id === usual.restaurant.id ? `This is your usual from ${usual.restaurant.name}.\n` : '';
-      return answer(prefix + previewText(last.data));
+        usual && last.data?.restaurant?.id === usual.restaurant.id
+          ? hinglish
+            ? `Ye aapka ${usual.restaurant.name} wala usual order hai.\n`
+            : `This is your usual from ${usual.restaurant.name}.\n`
+          : '';
+      return answer(prefix + previewText(last.data, lang));
     }
 
     case 'place_order':
-      return answer(orderText(last.data));
+      return answer(orderText(last.data, false, lang));
 
     case 'track_order': {
       const d = last.data;
-      if (!d) return answer('I could not find that order.');
+      if (!d) return say('I could not find that order.', 'Woh order nahi mila.');
+      if (hinglish) {
+        const left = d.minutes_remaining !== null && d.minutes_remaining !== undefined ? ` ${d.minutes_remaining} min baaki hain.` : '';
+        return answer(`Order ${d.id} ${d.restaurant_name} se ab ${d.status} hai.${left} Total ₹${d.total}.`);
+      }
       return answer(`Order ${d.id} from ${d.restaurant_name} is ${d.status}.${d.minutes_remaining !== null && d.minutes_remaining !== undefined ? ` About ${d.minutes_remaining} min to go.` : ''} Total ₹${d.total}.`);
     }
 
     case 'cancel_order':
-      return answer(orderText(last.data, true));
+      return answer(orderText(last.data, true, lang));
 
     default:
-      return answer('Done. Anything else you would like to change?');
+      return say('Done. Anything else you would like to change?', 'Ho gaya. Kuch aur badalna hai?');
   }
 }
 

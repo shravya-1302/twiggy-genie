@@ -59,12 +59,13 @@ The model (LLM) is used only by Genie to understand language and choose tools. E
 | `src/agent/genie.ts` | Agent loop, system prompt, MCP client, code-level confirmation gate, SSE events. |
 | `src/agent/providers.ts` | LLM adapters: Gemini, OpenAI-compatible (Groq, OpenRouter, OpenAI), and `resolveProvider`. |
 | `src/agent/mock.ts` | Rule-based demo planner used when no LLM key is set. |
-| `src/agent/affirmative.ts` | Detects a clear "yes" in the user message (used by the code-level order gate). |
+| `src/agent/affirmative.ts` | Detects a clear "yes" in the user message, including "haan", "theek hai", "kar do" (used by the code-level order gate). |
+| `src/agent/language.ts` | Detects Hindi/Hinglish messages (Roman script word list or Devanagari) so Genie replies in Hinglish. |
 | `src/agent/types.ts` | Agent message, tool call, pending confirmation, token usage and turn option types. |
 | `web/src/*` | React UI: sign in / sign up, chat, tool trace, live cart, order tracker. |
 | `scripts/smoke.ts` | 13 Commerce API end-to-end checks (own DB: `smoke-api-db.json`). |
 | `scripts/mcp-smoke.ts` | 8 checks through the real MCP client against `/mcp` (own DB: `smoke-mcp-db.json`). |
-| `scripts/chat-smoke.ts` | 11 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
+| `scripts/chat-smoke.ts` | 14 checks for the Genie SSE chat with the demo agent (own DB: `smoke-genie-db.json`). |
 | `scripts/eval.ts` | Runs dataset intents end to end and reports metrics (own DB: `eval-db.json`). |
 
 ## Data model
@@ -155,7 +156,7 @@ The dataset's 9 closed restaurants and 8 restaurants with injected descriptions 
 - **SSE events:** `meta`, `token`, `tool_start`, `tool_end`, `cart`, `order`, `error`, `done`.
 - **Ask vs act.** The prompt asks one clarifying question for vague requests ("something nice") and acts on clear order requests (search → add → preview in the same turn). For missing dishes or categories in the user's city, it names the gap and previews the closest safe substitute. It never substitutes for a diet or allergen conflict.
 - **Preference memory (G2).** `get_order_history` derives the usual order from the user's own past orders (never another user's). The usual is the most ordered basket at the restaurant with the most past orders, with ties going to the most recent order; cancelled orders are listed in the history but never form a usual. Each saved item is looked up again in the dataset and checked against the current diet and allergens, so a profile change marks the item with `issue` and sets `can_reorder` to false. Genie only adds items without an issue, previews them and waits for "yes" like any other order.
-- **Language.** Replies in English by default; Hindi or Hinglish when the user writes in Hindi or Hinglish (Roman script or Devanagari).
+- **Language (bonus: Hinglish).** Replies in English by default. When the user writes in Hindi or Hinglish (Roman script like "mujhe kuch teekha chahiye" or Devanagari), the system prompt makes the LLM reply fully in Hinglish and keep that language for the conversation, including previews and confirmations. The demo agent detects Hinglish with `src/agent/language.ts`, parses Hinglish food words (teekha, kam/zyada, "300 se kam", "do ke liye", "hata do", "mera usual") and has Hinglish replies. A short follow-up like "haan" or "yes" keeps the language of the previous user message. The code-level order gate accepts "haan", "haan ji", "theek hai", "kar do", "chalega" as yes. Tool arguments, dish names and ids stay in English.
 - **City.** Searches default to the signed-in user's city. Place words in dish names ("Hyderabadi", "Chettinad") are not city filters.
 - **Providers.** Gemini first, then Groq, OpenRouter, OpenAI-compatible, then the rule-based mock. `GENIE_PROVIDER` forces one. The header shows the active provider and model.
 

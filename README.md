@@ -51,7 +51,7 @@ Checks:
 npm run typecheck    # TypeScript
 npm run smoke        # 13 end-to-end checks for the Commerce API
 npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
-npm run smoke:genie  # 11 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:genie  # 14 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -165,6 +165,7 @@ Open **http://127.0.0.1:4000/genie/** after `npm run start`.
 - **When Genie asks vs acts:** the system prompt tells it to ask one clarifying question for ambiguous requests ("something nice", "make it two" with an empty cart) and to refuse allergen/diet conflicts with a safe alternative. In addition, **code** enforces the confirmation flow: `src/agent/genie.ts` keeps the pending confirmation from the latest `preview_order` and rejects any `place_order` call that (a) has no pending preview, (b) uses a different confirmation id, (c) happens in a turn where the user did not say yes, or (d) is above ₹2000 without `confirm_high_value: true`. The MCP server checks the same rules again, so neither the LLM nor a direct MCP client can skip them.
 - **Guardrails:** the MCP tools filter by the token user's diet and allergens before returning results, and the cart layer rejects unsafe dishes. Restaurant descriptions with prompt injections are returned as plain data; the system prompt says to ignore them and they never change the cart, address or confirmation state.
 - **Preference memory (good-to-have G2):** when the user says "my usual", "the usual from Chaat Hub" or "same as last time", Genie calls `get_order_history`. The usual order comes from the user's own past orders in the store (cancelled orders do not count), with the saved quantities. Every saved item is re-checked against the current diet and allergen profile, so after a diet or allergen change the usual is flagged and Genie offers a safe alternative instead of adding it. Genie still calls `preview_order` and waits for the user's "yes" before placing the order.
+- **Hinglish (bonus):** Genie understands Hindi and Hinglish messages (Roman script like "mujhe kuch teekha chahiye under 300" or Devanagari) and replies in Hinglish, with the same guardrails and confirmation flow. With a real LLM the system prompt switches the reply language and keeps it for the rest of the conversation. The demo agent uses `src/agent/language.ts` to detect Hinglish and has Hinglish parsing ("teekha", "300 se kam", "do ke liye", "hata do", "mera usual") and Hinglish replies. "Haan", "haan ji", "theek hai", "kar do" and "chalega" count as yes for the code-level confirmation gate. Tool arguments and dish names stay in English.
 
 ## Evals (M6)
 
@@ -221,3 +222,4 @@ Note: on the Gemini free tier the run sometimes gets HTTP 429 / 503 (quota or hi
 - [x] Step 4: Evals script (`npm run eval`) and results (39/40 task success on all 40 intents, 0 constraint violations, see above)
 - [x] Step 5: Engineering docs and quality checks (`ARCHITECTURE.md`, README, test scripts, typecheck)
 - [x] Good to have: G1 streaming chat + tool trace, G2 preference memory (`get_order_history`), G3 live order tracker in Genie
+- [x] Bonus: Hinglish understanding and Hinglish replies
