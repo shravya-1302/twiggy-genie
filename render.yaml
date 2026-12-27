@@ -20,3 +20,6 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      # Optional: Neon Postgres connection string. Without it, data is stored on the temporary local disk.
+      - key: DATABASE_URL
+        sync: false

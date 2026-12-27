@@ -42,7 +42,8 @@ Environment variables:
 | `DEFAULT_BUDGET` | 500 | Default budget in rupees for new profiles, including the Genie form. |
 | `MAX_AGENT_STEPS` | 16 | Maximum agent iterations per turn. |
 | `TRAVEL_SPEED_KMH` | 22 | Travel speed for ETA estimates. |
-| `DB_PATH` | `server-data/db.json` | JSON persistence file for users, carts, orders and confirmations. |
+| `DB_PATH` | `server-data/db.json` | JSON persistence file for users, carts, orders and confirmations (used when `DATABASE_URL` is not set). |
+| `DATABASE_URL` | — | Neon/Postgres connection string. When set, users, carts, orders and confirmations are stored in Postgres table `twiggy_state` instead of the JSON file. |
 | `SIM_SPEED` | `2` | Order simulator speed. `2` means lifecycle timings run twice as fast. |
 | `CONFIRMATION_TTL_MS` | `900000` | Confirmation id lifetime (15 minutes). |
 | `GEMINI_API_KEY` | — | Google AI Studio key. When set, Genie uses Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`). |
@@ -56,6 +57,8 @@ Environment variables:
 Leave `GENIE_PROVIDER` unset for automatic fallback. If Gemini is unavailable before streaming, Genie sends the current conversation and tool context to Groq when configured. Otherwise it uses the built-in demo planner. The UI shows the active provider. Set `GENIE_PROVIDER=gemini` for a Gemini-only evaluation or to prevent fallback to another service.
 
 To use a real LLM, put `GEMINI_API_KEY=...` (or `GROQ_API_KEY=...`) in `.env` and run `npm run start`. Without a key, Genie runs in Demo mode (rule-based agent over the same MCP tools).
+
+**Persistent storage with Neon Postgres.** Render free has a temporary disk, so data is lost on sleep, restart or redeploy. To keep data, create a free Neon project at https://console.neon.tech, copy its connection string, and set `DATABASE_URL` in the Render dashboard (Environment tab) or in `.env` locally. On startup the server loads the data from Postgres (it creates the table `twiggy_state` if needed) and saves every change there. `/health` shows `store: "postgres"` or `store: "file"`. Without `DATABASE_URL`, the JSON file is used as before.
 
 Checks:
 

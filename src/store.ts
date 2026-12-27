@@ -1,24 +1,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { DB_PATH } from './config.js';
+import pg from 'pg';
+import { DATABASE_URL, DB_PATH } from './config.js';
 import type { Confirmation, DB, Order, User } from './types.js';
 
 const EMPTY_DB: DB = { users: [], carts: [], orders: [], confirmations: [], counters: { user: 0, order: 0 } };
 /** Writes are batched for this many milliseconds to avoid a disk write per change. */
 const SAVE_DEBOUNCE_MS = 75;
 
+function normalize(raw: Partial<DB> | null | undefined): DB {
+  return {
+    users: raw?.users ?? [],
+    carts: raw?.carts ?? [],
+    orders: raw?.orders ?? [],
+    confirmations: raw?.confirmations ?? [],
+    counters: raw?.counters ?? { user: 0, order: 0 },
+  };
+}
+
 function loadDb(): DB {
   try {
     if (fs.existsSync(DB_PATH)) {
       const raw = JSON.parse(fs.readFileSync(DB_PATH, 'utf8')) as Partial<DB>;
-      return {
-        users: raw.users ?? [],
-        carts: raw.carts ?? [],
-        orders: raw.orders ?? [],
-        confirmations: raw.confirmations ?? [],
-        counters: raw.counters ?? { user: 0, order: 0 },
-      };
+      return normalize(raw);
     }
   } catch (err) {
     console.warn('[store] could not read db file, starting fresh:', (err as Error).message);
@@ -26,9 +31,60 @@ function loadDb(): DB {
   return structuredClone(EMPTY_DB);
 }
 
-export const db: DB = loadDb();
+// Postgres (Neon) storage is used when DATABASE_URL is set. Otherwise a local JSON file is used.
+const pool = DATABASE_URL
+  ? new pg.Pool({
+      connectionString: DATABASE_URL,
+      ssl: /(?:localhost|127\.0\.0\.1)/.test(DATABASE_URL) ? undefined : { rejectUnauthorized: false },
+      max: 3,
+    })
+  : null;
+/** 'postgres' when DATABASE_URL is set, else 'file'. */
+export const STORE_KIND: 'postgres' | 'file' = pool ? 'postgres' : 'file';
+
+async function loadFromPostgres(): Promise<DB | null> {
+  if (!pool) return null;
+  await pool.query('CREATE TABLE IF NOT EXISTS twiggy_state (id int PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
+  const res = await pool.query<{ data: Partial<DB> }>('SELECT data FROM twiggy_state WHERE id = 1');
+  return res.rows.length ? normalize(res.rows[0].data) : null;
+}
+
+async function initDb(): Promise<DB> {
+  if (!pool) return loadDb();
+  try {
+    const loaded = await loadFromPostgres();
+    if (loaded) {
+      console.log('[store] loaded data from Postgres');
+      return loaded;
+    }
+    console.log('[store] Postgres table is empty, starting fresh');
+    return structuredClone(EMPTY_DB);
+  } catch (err) {
+    console.warn('[store] could not load from Postgres, starting fresh:', (err as Error).message);
+    return structuredClone(EMPTY_DB);
+  }
+}
+
+export const db: DB = await initDb();
 
 let saveTimer: NodeJS.Timeout | null = null;
+let pgWrite: Promise<void> = Promise.resolve();
+
+function saveToPostgres(): Promise<void> {
+  if (!pool) return Promise.resolve();
+  const snapshot = JSON.stringify(db);
+  pgWrite = pgWrite
+    .then(async () => {
+      await pool.query(
+        'INSERT INTO twiggy_state (id, data, updated_at) VALUES (1, $1::jsonb, now()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()',
+        [snapshot],
+      );
+    })
+    .catch((err: Error) => {
+      console.warn('[store] could not write to Postgres:', err.message);
+    });
+  return pgWrite;
+}
 
 export function save(): void {
   if (saveTimer) return;
@@ -40,6 +96,10 @@ export function save(): void {
 }
 
 export function saveNow(): void {
+  if (pool) {
+    void saveToPostgres();
+    return;
+  }
   try {
     fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
     const tmp = `${DB_PATH}.tmp`;
@@ -48,6 +108,20 @@ export function saveNow(): void {
   } catch (err) {
     console.warn('[store] could not write db file:', (err as Error).message);
   }
+}
+
+/** Waits for pending writes to finish (used on shutdown). */
+export async function flush(): Promise<void> {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    saveNow();
+  } else if (pool) {
+    // Make sure the latest state is written even if no save was pending.
+    void saveToPostgres();
+  }
+  await pgWrite;
+  await pool?.end().catch(() => {});
 }
 
 export function nextUserId(): string {
@@ -93,4 +167,3 @@ export function createConfirmation(userId: string, cartHash: string, restaurantI
   save();
   return confirmation;
 }
-

@@ -27,7 +27,7 @@ import { mcpHandler } from './mcp.js';
 import { runChat, type Emit } from './agent/genie.js';
 import { genieStatus } from './agent/providers.js';
 import { DIETS, normalizeAllergens, normalizeDiet } from './rules.js';
-import { db, findUserByEmail, nextUserId, save } from './store.js';
+import { db, findUserByEmail, nextUserId, save, STORE_KIND } from './store.js';
 import type { Address, User } from './types.js';
 
 export const app = express();
@@ -172,7 +172,7 @@ app.get('/', (_req, res) => {
 });
 
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', users: db.users.length, orders: db.orders.length });
+  res.json({ status: 'ok', store: STORE_KIND, users: db.users.length, orders: db.orders.length });
 });
 
 app.get('/api/meta', (_req, res) => {

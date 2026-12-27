@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATASET_DIR = process.env.DATASET_DIR ?? path.join(ROOT_DIR, 'dataset');
 export const DB_PATH = process.env.DB_PATH ?? path.join(ROOT_DIR, 'server-data', 'db.json');
+/** Neon/Postgres connection string. When set, data is stored in Postgres instead of the JSON file. */
+export const DATABASE_URL = process.env.DATABASE_URL?.trim() || undefined;
 
 function positiveInt(key: string, fallback: number): number {
   const value = Number(process.env[key] ?? fallback);
