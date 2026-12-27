@@ -92,6 +92,70 @@ async function main() {
   process.env.MCP_SELF_URL = `${base}/mcp`;
   console.log('Twiggy Genie chat smoke test (demo agent)');
 
+  await test('automatic failover after quota errors uses Groq then demo without replaying cart writes', async () => {
+    const originalFetch = globalThis.fetch;
+    const saved = { ...process.env };
+    const requests: string[] = [];
+    let groqAvailable = true;
+    let interrupted = false;
+    try {
+      delete process.env.GENIE_PROVIDER;
+      process.env.GEMINI_API_KEY = 'test-only';
+      process.env.GROQ_API_KEY = 'test-only';
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+          requests.push('gemini');
+          if (interrupted) {
+            return new Response('data: {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}\n\ndata: {"error":{"message":"Interrupted"}}\n\n');
+          }
+          return new Response('', { status: 429 });
+        }
+        if (url.startsWith('https://api.groq.com/')) {
+          requests.push('groq');
+          return groqAvailable
+            ? new Response('data: {"choices":[{"delta":{"content":"Ready"}}]}\n\n')
+            : new Response('', { status: 503 });
+        }
+        return originalFetch(input, init);
+      };
+      const token = await evalToken({ city: 'Bengaluru', diet: 'veg' });
+      const first = await chat(token, 'hello');
+      assert.equal(first.done.provider, 'Groq');
+      assert.equal(first.text, 'Ready');
+      assert.deepEqual(requests.splice(0), ['gemini', 'groq']);
+
+      groqAvailable = false;
+      const preview = await chat(token, 'a dessert under 150');
+      assert.deepEqual(requests.splice(0), ['gemini', 'groq']);
+      assert.deepEqual(toolNames(preview.events), ['search_dishes', 'add_to_cart', 'preview_order']);
+      assert.equal(preview.done.provider, 'Demo (rule-based)');
+      assert.ok(preview.events.some(e => e.event === 'meta' && e.data.kind === 'mock'));
+      assert.ok(preview.done.pending);
+      assert.equal((await cart(token)).item_count, 1);
+
+      delete process.env.GROQ_API_KEY;
+      const noKey = await chat(token, 'hello');
+      assert.deepEqual(requests.splice(0), ['gemini']);
+      assert.equal(noKey.done.provider, 'Demo (rule-based)');
+
+      process.env.GENIE_PROVIDER = 'gemini';
+      assert.equal((await chat(token, 'hello')).done.error, true);
+      assert.deepEqual(requests.splice(0), ['gemini']);
+
+      process.env.GENIE_PROVIDER = 'auto';
+      interrupted = true;
+      const partial = await chat(token, 'hello');
+      assert.equal(partial.done.error, true);
+      assert.equal(partial.text, 'Partial');
+      assert.equal(partial.done.provider, 'Gemini');
+      assert.deepEqual(requests, ['gemini']);
+    } finally {
+      globalThis.fetch = originalFetch;
+      process.env = saved;
+    }
+  });
+
   await test('serves the built Genie web app', async () => {
     const res = await fetch(`${base}/genie/`);
     assert.equal(res.status, 200);

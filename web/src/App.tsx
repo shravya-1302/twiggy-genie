@@ -450,6 +450,7 @@ export default function App() {
         const handleEvent = (eventName: string, data: any) => {
           switch (eventName) {
             case 'meta':
+              if (data.provider) setGenie(data);
               if (data.conversation_id) setConversationId(data.conversation_id);
               break;
             case 'token':
@@ -621,8 +622,7 @@ export default function App() {
 
       {genie && !genie.llm_ready && (
         <div className="demo-banner">
-          <strong>Demo agent active.</strong> No LLM key is set, so Genie uses the built-in rule-based planner on the same MCP tools. Set{' '}
-          <code>GEMINI_API_KEY</code> or <code>GROQ_API_KEY</code> and restart for full natural-language ordering.
+          <strong>Demo agent active.</strong> Genie is using its built-in rule-based planner with the same ordering tools.
         </div>
       )}
 

@@ -261,7 +261,7 @@ async function executeTool(
  * The agent is a real MCP client of Twiggy's own /mcp endpoint with the user's bearer token.
  */
 export async function runChat(user: User, message: string, conversationId: string | undefined, emit: Emit): Promise<void> {
-  const cfg = resolveProvider();
+  let cfg = resolveProvider();
 
   let conv = conversationId ? conversations.get(conversationId) : undefined;
   if (!conv || conv.user_id !== user.id) {
@@ -280,7 +280,10 @@ export async function runChat(user: User, message: string, conversationId: strin
 
   conv.user_turn += 1;
   conv.zero_searches = 0;
-  emit('meta', { conversation_id: conv.id, provider: cfg.label, model: cfg.model, llm_ready: cfg.kind !== 'mock' });
+  const reportProvider = () => emit('meta', {
+    conversation_id: conv.id, provider: cfg.label, model: cfg.model, kind: cfg.kind, llm_ready: cfg.kind !== 'mock',
+  });
+  reportProvider();
 
   conv.messages.push({ role: 'user', content: message });
 
@@ -318,6 +321,9 @@ export async function runChat(user: User, message: string, conversationId: strin
           fullText += text;
           emit('token', { text });
         },
+      }, (next) => {
+        cfg = next;
+        reportProvider();
       });
       if (result.usage) {
         usage.prompt_tokens += result.usage.prompt_tokens;
