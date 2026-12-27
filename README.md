@@ -62,7 +62,7 @@ npm run typecheck    # TypeScript
 npm test             # startup settings and all three smoke suites
 npm run smoke        # 14 end-to-end checks for the Commerce API
 npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
-npm run smoke:genie  # 19 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:genie  # 22 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -168,7 +168,7 @@ Open **http://127.0.0.1:4000/genie/** after `npm run start`.
 - **Visible tool trace:** every tool call shows its status (running / done / error), a one-line summary and expandable arguments and result JSON.
 - **Live cart panel:** updates on every `cart` event, shows restaurant, items with veg mark, spice, ETA and allergens, totals and delivery ETA. After an order is placed it switches to a live order tracker (steps PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED, polled every 2s) with a cancel button while the order is still cancellable.
 - **Same MCP tools:** the agent is a real MCP client connected to `/mcp` with the user's bearer token and `tools/list` is fetched at run time. Adding a tool to the MCP server makes it available to Genie.
-- **Voice ordering (bonus):** in Chrome, Edge or Safari, tap the mic button, speak your order and pause to send. Tap ■ to cancel and discard the transcript. The transcript goes into the box and is sent as a normal chat message, so it uses the same MCP tools, guardrails and preview-then-"yes" confirmation gate (say "yes" or "haan" to confirm). Genie reads the finished reply aloud (🔈 toggles voice replies, 🔊 stops the current speech). Both use the browser Web Speech API, so there is no audio key or server change. Firefox has no speech recognition, so the mic button is hidden there and typing still works; Chrome and Edge need microphone permission for the site.
+- **Voice ordering (bonus)** — Choose English (India) or हिन्दी (भारत) above the message box. Tap the mic, speak and pause. Check the editable transcript, optionally accept a food-word suggestion, then press Send. The square cancels recording and restores your previous draft. Spoken confirmations also require Send. Keyboard input works without microphone permission. Browser and device support for speech recognition and voices varies.
 
 ### Agent design
 

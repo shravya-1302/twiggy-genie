@@ -98,6 +98,7 @@ async function main() {
     const requests: string[] = [];
     let groqAvailable = true;
     let interrupted = false;
+    let overloaded = false;
     try {
       delete process.env.GENIE_PROVIDER;
       process.env.GEMINI_API_KEY = 'test-only';
@@ -107,8 +108,9 @@ async function main() {
         if (url.startsWith('https://generativelanguage.googleapis.com/')) {
           requests.push('gemini');
           if (interrupted) {
-            return new Response('data: {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}\n\ndata: {"error":{"message":"Interrupted"}}\n\n');
+            return new Response('data: {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}\n\ndata: {"error":{"message":"high demand","code":503}}\n\n');
           }
+          if (overloaded) return new Response('data: {"error":{"code":503,"message":"high demand"}}\n\n');
           return new Response('', { status: 429 });
         }
         if (url.startsWith('https://api.groq.com/')) {
@@ -125,6 +127,11 @@ async function main() {
       assert.equal(first.text, 'Ready');
       assert.deepEqual(requests.splice(0), ['gemini', 'groq']);
 
+      overloaded = true;
+      const busy = await chat(token, 'hello');
+      assert.equal(busy.done.provider, 'Groq');
+      assert.deepEqual(requests.splice(0), ['gemini', 'groq']);
+      overloaded = false;
       groqAvailable = false;
       const preview = await chat(token, 'a dessert under 150');
       assert.deepEqual(requests.splice(0), ['gemini', 'groq']);
@@ -154,6 +161,41 @@ async function main() {
       globalThis.fetch = originalFetch;
       process.env = saved;
     }
+  });
+
+  await test('browse starters and rolls separately in English and Hindi without modifying the cart', async () => {
+    const token = await evalToken({ city: 'Hyderabad', diet: 'nonveg', allergens: ['shellfish'] });
+    for (const message of ['Show me the list of non-veg starters and rolls', 'मुझे नॉन वेज स्टार्टर और रोल दिखाओ']) {
+      const r = await chat(token, message);
+      const queries = r.events.filter(e => e.event === 'tool_start').map(e => e.data.args.query);
+      assert.deepEqual(queries, ['nonveg starter', 'nonveg roll']);
+      assert.deepEqual(toolNames(r.events), ['search_dishes', 'search_dishes']);
+      assert.match(r.text, /Non-veg starters[\s\S]+₹/);
+      assert.match(r.text, /Non-veg rolls\*\*\n(No matching|Koi matching)/);
+      assert.doesNotMatch(r.text, /paneer|sprouts|prawn/i);
+      assert.equal((await cart(token)).item_count, 0);
+    }
+    const other = await evalToken({ city: 'Bengaluru', diet: 'nonveg' });
+    const rolls = await chat(other, 'Show me the rolls that are available');
+    assert.match(rolls.text, /Kathi Roll/i);
+    assert.deepEqual(toolNames(rolls.events), ['search_dishes']);
+  });
+
+  await test('voice corrections stay optional and context-sensitive', async () => {
+    const { menuSuggestion } = await import('../web/src/voice.js');
+    for (const phrase of ['non-whit status and roles', 'non-witch status and roles', 'non veg starters and rules']) {
+      assert.match(menuSuggestion('Show me ' + phrase, false), /non[- ]veg starters and rolls/);
+    }
+    assert.equal(menuSuggestion('Show me the rules that are available', true), 'Show me the rolls that are available');
+    assert.equal(menuSuggestion('Show me the rules', false), '');
+    assert.equal(menuSuggestion('Do not confirm', true), '');
+  });
+
+  await test('Hindi confirmation requires an unambiguous reply', async () => {
+    const { isAffirmative } = await import('../src/agent/affirmative.js');
+    assert.ok(isAffirmative('हाँ।'));
+    assert.ok(!isAffirmative('हाँ, लेकिन अभी मत करो'));
+    assert.ok(!isAffirmative('नहीं'));
   });
 
   await test('serves the built Genie web app', async () => {
