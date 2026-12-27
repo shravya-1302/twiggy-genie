@@ -51,7 +51,7 @@ Checks:
 npm run typecheck    # TypeScript
 npm run smoke        # 13 end-to-end checks for the Commerce API
 npm run smoke:mcp    # 8 checks through the official MCP client against /mcp
-npm run smoke:genie  # 14 checks for the Genie chat SSE stream with the demo agent
+npm run smoke:genie  # 15 checks for the Genie chat SSE stream with the demo agent
 npm run eval         # run 25 of the 40 dataset intents end to end (uses the LLM from .env)
 ```
 
@@ -157,6 +157,7 @@ Open **http://127.0.0.1:4000/genie/** after `npm run start`.
 - **Visible tool trace:** every tool call shows its status (running / done / error), a one-line summary and expandable arguments and result JSON.
 - **Live cart panel:** updates on every `cart` event, shows restaurant, items with veg mark, spice, ETA and allergens, totals and delivery ETA. After an order is placed it switches to a live order tracker (steps PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED, polled every 2s) with a cancel button while the order is still cancellable.
 - **Same MCP tools:** the agent is a real MCP client connected to `/mcp` with the user's bearer token and `tools/list` is fetched at run time. Adding a tool to the MCP server makes it available to Genie.
+- **Voice ordering (bonus):** in Chrome, Edge or Safari, tap the mic button to speak your order and tap ■ when you are done. The transcript goes into the box and is sent as a normal chat message, so it uses the same MCP tools, guardrails and preview-then-"yes" confirmation gate (say "yes" or "haan" to confirm). Genie reads the finished reply aloud (🔈 toggles voice replies, 🔊 stops the current speech). Both use the browser Web Speech API, so there is no audio key or server change. Firefox has no speech recognition, so the mic button is hidden there and typing still works; Chrome and Edge need microphone permission for the site.
 
 ### Agent design
 
@@ -223,3 +224,4 @@ Note: on the Gemini free tier the run sometimes gets HTTP 429 / 503 (quota or hi
 - [x] Step 5: Engineering docs and quality checks (`ARCHITECTURE.md`, README, test scripts, typecheck)
 - [x] Good to have: G1 streaming chat + tool trace, G2 preference memory (`get_order_history`), G3 live order tracker in Genie
 - [x] Bonus: Hinglish understanding and Hinglish replies
+- [x] Bonus: Voice ordering (speak an order, hear the reply)
