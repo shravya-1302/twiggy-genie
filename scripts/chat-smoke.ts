@@ -101,6 +101,7 @@ async function main() {
     let overloaded = false;
     try {
       delete process.env.GENIE_PROVIDER;
+      process.env.GENIE_PROVIDER_COOLDOWN_MS = '0';
       process.env.GEMINI_API_KEY = 'test-only';
       process.env.GROQ_API_KEY = 'test-only';
       globalThis.fetch = async (input, init) => {
@@ -157,6 +158,23 @@ async function main() {
       assert.equal(partial.text, 'Partial');
       assert.equal(partial.done.provider, 'Gemini');
       assert.deepEqual(requests, ['gemini']);
+
+      requests.length = 0;
+      interrupted = false;
+      groqAvailable = true;
+      process.env.GENIE_PROVIDER_COOLDOWN_MS = '60000';
+      const cooldownFirst = await chat(token, 'hello');
+      assert.equal(cooldownFirst.done.provider, 'Groq');
+      assert.deepEqual(requests.splice(0), ['gemini', 'groq']);
+      const cooldownSecond = await chat(token, 'hello');
+      assert.equal(cooldownSecond.done.provider, 'Groq');
+      assert.deepEqual(requests.splice(0), ['groq']);
+      groqAvailable = false;
+      assert.equal((await chat(token, 'hello')).done.provider, 'Demo (rule-based)');
+      assert.deepEqual(requests.splice(0), ['groq']);
+      assert.equal((await chat(token, 'hello')).done.provider, 'Demo (rule-based)');
+      assert.deepEqual(requests, []);
+
     } finally {
       globalThis.fetch = originalFetch;
       process.env = saved;

@@ -15,6 +15,25 @@ function groqProvider(apiKey: string): ProviderConfig {
 
 class ProviderUnavailable extends Error {}
 
+// Process-local cooldowns avoid repeatedly calling an unavailable provider.
+const cooldowns = new Map<string, number>();
+function providerKey(cfg: ProviderConfig): string {
+  return [cfg.kind, cfg.label, cfg.model, cfg.baseUrl ?? ''].join('|');
+}
+function cooldownMs(): number {
+  const value = Number(process.env.GENIE_PROVIDER_COOLDOWN_MS ?? 60000);
+  return Number.isFinite(value) && value >= 0 ? Math.min(value, 3600000) : 60000;
+}
+function nextProvider(cfg: ProviderConfig): ProviderConfig {
+  const key = process.env.GROQ_API_KEY?.trim();
+  return cfg.kind === 'gemini' && key ? groqProvider(key) : DEMO_PROVIDER;
+}
+function logProvider(event: string, details: Record<string, unknown>) {
+  // Never log credentials, request bodies or raw upstream errors.
+  console.info('[genie-provider] ' + JSON.stringify({ event, ...details }));
+}
+
+
 // Providers can report overload inside a successful HTTP event stream.
 function streamFailure(error: { code?: number; status?: string; message?: string }, started: boolean): Error {
   const busy = error.code === 429 || error.code === 503 ||
@@ -399,16 +418,39 @@ export async function completeTurn(
   onFallback: (next: ProviderConfig) => void,
 ): Promise<ProviderTurnResult> {
   // Change only the current inference step. Never restart the chat or replay MCP calls.
+  const selected = process.env.GENIE_PROVIDER?.trim().toLowerCase();
+  const automatic = !selected || selected === 'auto';
+  const switchProvider = (reason: string) => {
+    const next = nextProvider(cfg);
+    logProvider('fallback', { from: cfg.label, to: next.label, reason });
+    cfg = next;
+    onFallback(cfg);
+  };
   while (cfg.kind !== 'mock') {
+    const key = providerKey(cfg);
+    const until = cooldowns.get(key) ?? 0;
+    if (automatic && until > Date.now()) {
+      logProvider('cooldown_skip', { provider: cfg.label, remaining_ms: until - Date.now() });
+      switchProvider('cooldown');
+      continue;
+    }
+    if (automatic && until) {
+      cooldowns.delete(key);
+      logProvider('cooldown_expired', { provider: cfg.label });
+    }
     try {
-      return await (cfg.kind === 'gemini' ? geminiTurn(cfg, opts) : openaiTurn(cfg, opts));
+      const result = await (cfg.kind === 'gemini' ? geminiTurn(cfg, opts) : openaiTurn(cfg, opts));
+      logProvider('success', { provider: cfg.label, model: cfg.model });
+      return result;
     } catch (error) {
-      const selected = process.env.GENIE_PROVIDER?.trim().toLowerCase();
-      if (!(error instanceof ProviderUnavailable) || (selected && selected !== 'auto')) throw error;
-      const key = process.env.GROQ_API_KEY?.trim();
-      cfg = cfg.kind === 'gemini' && key ? groqProvider(key) : DEMO_PROVIDER;
-      onFallback(cfg);
+      if (!(error instanceof ProviderUnavailable) || !automatic) throw error;
+      const duration = cooldownMs();
+      if (duration > 0) cooldowns.set(key, Date.now() + duration);
+      logProvider('unavailable', { provider: cfg.label, reason: error.message, cooldown_ms: duration });
+      switchProvider('unavailable');
     }
   }
-  return mockTurn({ messages: opts.messages, user: opts.user, pending: opts.pending, onToken: opts.onToken });
+  const result = await mockTurn({ messages: opts.messages, user: opts.user, pending: opts.pending, onToken: opts.onToken });
+  logProvider('success', { provider: cfg.label, model: cfg.model });
+  return result;
 }
